@@ -1,12 +1,9 @@
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
 #include "status.h"
 #include "config.h"
 #include "fmt.h"
 
-#include <fcntl.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
+#include "../_sys/_.h"
 
 #ifdef X11_BACKEND
 #include "x11_backend.h"
@@ -18,17 +15,17 @@
 
 /* The name of the process, from its comm: the first line of it, as far as buf
  * has room (buflen is at least 2); "?" if there is none. */
-static void proc_name(pid_t pid, char *buf, size_t buflen)
+static void proc_name(int pid, char *buf, size_t buflen)
 {
     char path[32];
-    ssize_t n = -1;
+    long n = -1;
     if (pid > 0) {
         int fd;
         join(path, sizeof path, "/proc/", DEC(pid), "/comm");
-        fd = open(path, O_RDONLY);
+        fd = open(path, O_RDONLY, 0);
         if (fd >= 0) { n = read(fd, buf, buflen - 1); close(fd); }
     }
-    if (n <= 0) n = (ssize_t)join(buf, buflen, "?");
+    if (n <= 0) n = (long)join(buf, buflen, "?");
     buf[n] = '\0';
     buf[strcspn(buf, "\n")] = '\0';
 }
@@ -38,24 +35,37 @@ static void proc_name(pid_t pid, char *buf, size_t buflen)
 /* ================================================================== */
 
 void status_layout(StatusEmit emit, void *ctx, int cols, int active,
-                   pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                   int child_pids[], bool wins_exist[], bool wins_alive[],
                    bool marked[])
 {
-    /* ---- hostname (cached - won't change during a session) ---- */
+    /* ---- hostname (cached - won't change during a session) ----
+     * The kernel's own name for the host, which is what gethostname() reads. */
     static char hostname[64] = "";
     if (hostname[0] == '\0') {
-        if (gethostname(hostname, sizeof(hostname)) < 0)
-            strcpy(hostname, "localhost");
-        hostname[sizeof(hostname)-1] = '\0';
-        char *dot = strchr(hostname, '.');
-        if (dot) *dot = '\0';
+        int fd = open("/proc/sys/kernel/hostname", O_RDONLY, 0);
+        long n = fd >= 0 ? read(fd, hostname, sizeof hostname - 1) : -1;
+        if (fd >= 0) close(fd);
+        if (n <= 0) strlcpy(hostname, "localhost", sizeof hostname);
+        else hostname[n] = '\0';
+        hostname[strcspn(hostname, "\n")] = '\0';
+        hostname[strcspn(hostname, ".")] = '\0';
     }
 
-    /* ---- clock: HH:MM only ---- */
-    char clock_str[8];
-    time_t t = time(NULL);
-    struct tm *tm = localtime(&t);
-    strftime(clock_str, sizeof(clock_str), "%H:%M", tm);
+    /* ---- clock: HH:MM only, UTC ----
+     * The zone is not known here.  The day is 128 * 675 seconds, so the seconds
+     * into it come from 32-bit divisions: no 64-bit divide, which the ARM and
+     * i386 builds do not link (no libgcc). */
+    struct timespec now;
+    char clock_str[6];
+    clock_gettime(CLOCK_REALTIME, &now);
+    long utc = now.tv_sec;
+    int  sod = (int)(utc - ((utc >> 7) / 675) * 86400);       /* 0..86399 */
+    clock_str[0] = (char)('0' + sod / 36000);
+    clock_str[1] = (char)('0' + sod / 3600 % 10);
+    clock_str[2] = ':';
+    clock_str[3] = (char)('0' + sod / 60 % 60 / 10);
+    clock_str[4] = (char)('0' + sod / 60 % 10);
+    clock_str[5] = '\0';
 
     /* ---- tab labels ---- */
     char tab_text[MAX_WINDOWS][24];
@@ -139,7 +149,7 @@ static void cell_emit(void *ctx, const char *s, int n, Style st)
 }
 
 void status_cells(Cell *row, int cols, int active,
-                  pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                  int child_pids[], bool wins_exist[], bool wins_alive[],
                   bool marked[])
 {
     CellFill f = { row, cols, 0 };
@@ -154,7 +164,7 @@ void status_cells(Cell *row, int cols, int active,
 
 #ifdef X11_BACKEND
 void status_draw(int rows, int cols, int active,
-                 pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                 int child_pids[], bool wins_exist[], bool wins_alive[],
                  bool marked[])
 {
     x11_backend_status(rows - 1, cols, active, child_pids, wins_exist, wins_alive, marked);

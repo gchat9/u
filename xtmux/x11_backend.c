@@ -56,7 +56,7 @@ static void x11_emit(void *vctx, const char *s, int n, Style style)
 }
 
 void x11_backend_status(int row, int cols, int active,
-                        pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                        int child_pids[], bool wins_exist[], bool wins_alive[],
                         bool marked[])
 {
     int xcols = xterm_columns();

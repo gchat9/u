@@ -36,3 +36,16 @@ struct ktermios {
     uint8_t  c_cc[19];
 };
 struct winsz { uint16_t row, col, xpix, ypix; };
+
+/* cfmakeraw(): the flags it clears and sets, and VMIN=1, VTIME=0 (a blocking
+ * read that returns at once when a byte is there).  On the kernel's struct. */
+static inline void termios_raw(struct ktermios *t)
+{
+    t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+    t->c_oflag &= ~OPOST;
+    t->c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    t->c_cflag &= ~(CSIZE | PARENB);
+    t->c_cflag |= CS8;
+    t->c_cc[VMIN]  = 1;
+    t->c_cc[VTIME] = 0;
+}

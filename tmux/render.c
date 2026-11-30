@@ -1,10 +1,9 @@
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
 #include "render.h"
 #include "fmt.h"
 
-#include <stdbool.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
+#include "../_sys/_.h"
+#include "../_lib/heap.h"
 
 #ifdef X11_BACKEND
 #include "x11_backend.h"
@@ -206,9 +205,9 @@ static void emit_utf8(uint32_t cp)
 
 static Cell **alloc_shadow(int rows, int cols)
 {
-    Cell **s = calloc((size_t)rows, sizeof(Cell *));
+    Cell **s = heap_calloc((size_t)rows, sizeof(Cell *));
     for (int r = 0; r < rows; r++) {
-        s[r] = calloc((size_t)cols, sizeof(Cell));
+        s[r] = heap_calloc((size_t)cols, sizeof(Cell));
         /* Initialise to an impossible value so the first render writes
          * every cell. */
         for (int c = 0; c < cols; c++) {
@@ -220,8 +219,8 @@ static Cell **alloc_shadow(int rows, int cols)
 
 static void free_shadow(Cell **s, int rows)
 {
-    for (int r = 0; r < rows; r++) free(s[r]);
-    free(s);
+    for (int r = 0; r < rows; r++) heap_free(s[r]);
+    heap_free(s);
 }
 
 /*
@@ -265,10 +264,10 @@ void render_init(RenderState *rs, int rows, int cols)
     rs->rows           = rows;
     rs->cols           = cols;
     rs->shadow             = alloc_shadow(rows + 1, cols);  /* + the status row */
-    rs->status             = calloc((size_t)cols, sizeof(Cell));
+    rs->status             = heap_calloc((size_t)cols, sizeof(Cell));
     rs->status_row         = -1;    /* no status row until render_status_row() */
-    rs->shadow_row_wrapped = calloc((size_t)rows, sizeof(bool));
-    rs->row_hash           = calloc((size_t)rows * 2, sizeof(uint32_t));
+    rs->shadow_row_wrapped = heap_calloc((size_t)rows, sizeof(bool));
+    rs->row_hash           = heap_calloc((size_t)rows * 2, sizeof(uint32_t));
     rs->cursor_row         = -1;   /* unknown until first emit_move */
     rs->cursor_col         = -1;
     rs->cur_fg         = COLOR_DEFAULT;
@@ -282,11 +281,11 @@ void render_free(RenderState *rs)
     if (!rs->shadow) return;   /* already freed or never initialised */
     free_shadow(rs->shadow, rs->rows + 1);
     rs->shadow = NULL;
-    free(rs->status);
+    heap_free(rs->status);
     rs->status = NULL;
-    free(rs->shadow_row_wrapped);
+    heap_free(rs->shadow_row_wrapped);
     rs->shadow_row_wrapped = NULL;
-    free(rs->row_hash);
+    heap_free(rs->row_hash);
     rs->row_hash = NULL;
     rs->rows   = 0;
     rs->cols   = 0;

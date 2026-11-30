@@ -12,6 +12,7 @@
 
 /* The architecture syscall prototypes only need this forward declaration. */
 struct sockaddr;
+struct msghdr;
 
 // fcntl.h - open() and friends
 #define O_RDONLY             00
@@ -33,6 +34,7 @@ struct sockaddr;
 #define O_TMPFILE       020000000
 
 #define AT_FDCWD            -100
+#define WNOHANG             1          /* wait4(): return at once if no child has exited */
 #define AT_REMOVEDIR        0x200   /* unlinkat: remove a directory */
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_EMPTY_PATH       0x1000  /* statx: the file is the descriptor given */
@@ -50,6 +52,14 @@ struct sockaddr;
 #define MAP_PRIVATE         0x2
 #define MAP_ANONYMOUS       0x20
 #define MAP_FAILED          ((void *)-1)
+
+/* The raw system calls return -errno on failure, and mmap() is one: as a pointer,
+ * that is one of the top 4 KiB of the address space, MAP_FAILED among them.  Test
+ * the result with map_failed(), not with MAP_FAILED. */
+static inline int map_failed(const void *p)
+{
+    return (unsigned long)p >= (unsigned long)-4095;
+}
 #define MREMAP_MAYMOVE      0x1
 #define MADV_DONTNEED       4
 #define MADV_COLD          20
@@ -58,6 +68,8 @@ struct sockaddr;
 #define STDERR_FILENO       2
 #define F_GETFD             1
 #define F_SETFD             2
+#define F_GETFL             3
+#define F_SETFL             4
 #define FD_CLOEXEC          1
 #define PR_SET_DUMPABLE     4
 
@@ -92,13 +104,21 @@ struct sockaddr;
  * (no fork syscall on aarch64 and riscv64). */
 static inline int fork(void) { return (int)clone(SIGCHLD, 0, 0, 0, 0); }
 
+/* unlink(): unlinkat() relative to the current directory, which is all the
+ * programs here need (AT_FDCWD is above). */
+static inline long unlink(const char *path)
+{
+    return unlinkat(AT_FDCWD, path, 0);
+}
+
 /* sigaction() for a plain handler: the kernel needs SA_RESTORER and a return
  * trampoline on the arches that have SIG_RESTORER (see _arch/). The trampolines
  * call rt_sigreturn, and i386 and arm only build the frame that goes with it when
  * SA_SIGINFO is set (without it the frame is the old one, which sigreturn unwinds,
  * and the process dies of SIGSEGV on the handler's return). The handler is
  * called with the two extra arguments then; it does not look at them. */
-static inline long sigaction_(int sig, void (*handler)(int), unsigned long flags)
+static inline long sigaction_save(int sig, void (*handler)(int), unsigned long flags,
+                                  struct sigaction *old)
 {
     struct sigaction sa = {0};
     sa._u._sa_handler = handler;
@@ -107,7 +127,12 @@ static inline long sigaction_(int sig, void (*handler)(int), unsigned long flags
     sa.sa_flags |= SA_RESTORER | SA_SIGINFO;
     sa.sa_restorer = SIG_RESTORER;
 #endif
-    return rt_sigaction(sig, &sa, 0, 8);
+    return rt_sigaction(sig, &sa, old, 8);     /* old: the action it replaced, or NULL */
+}
+
+static inline long sigaction_(int sig, void (*handler)(int), unsigned long flags)
+{
+    return sigaction_save(sig, handler, flags, 0);
 }
 
 #ifdef EXPORT__START

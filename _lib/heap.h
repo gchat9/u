@@ -7,8 +7,11 @@
  * a 16-byte header holding its size, so free() needs no size from the caller.
  * Blocks up to 64 KiB come from size classes (powers of two, from 32 bytes),
  * carved out of chunks of 256 KiB and reused through a list per class; larger
- * ones are mappings of their own, returned to the kernel when freed.  Each
- * translation unit has its own heap, and it only frees what it allocated.
+ * ones are mappings of their own, returned to the kernel when freed.  By default
+ * each translation unit has its own heap (static, inline), and only frees what it
+ * allocated.  A program of several units that share blocks, or that would not pay
+ * for the allocator and its 256 KiB chunk once per unit, builds all with
+ * -DHEAP_EXTERN and links _lib/heap.c: one heap, which any unit may free into.
  * A failed allocation gives NULL, as calloc() does.
  */
 
@@ -27,12 +30,22 @@ struct heap_state {
     char *cur, *end;                           /* the chunk being carved */
 };
 
-static inline void *heap_alloc(size_t n);
-static inline void *heap_calloc(size_t count, size_t size);
-static inline void *heap_realloc(void *p, size_t n);
-static inline void heap_free(void *p);
+/* HEAP_EXTERN: the functions are the ones of the unit that defines HEAP_DEFINE
+ * (_lib/heap.c), and the others only declare them. */
+#if defined(HEAP_EXTERN) && !defined(HEAP_DEFINE)
+#define HEAP_FN extern
+#elif defined(HEAP_DEFINE)
+#define HEAP_FN
+#else
+#define HEAP_FN static inline
+#endif
 
-#ifdef EXPORT_IMPLEMENTATIONS
+HEAP_FN void *heap_alloc(size_t n);
+HEAP_FN void *heap_calloc(size_t count, size_t size);
+HEAP_FN void *heap_realloc(void *p, size_t n);
+HEAP_FN void heap_free(void *p);
+
+#if defined(EXPORT_IMPLEMENTATIONS) && (!defined(HEAP_EXTERN) || defined(HEAP_DEFINE))
 
 static inline struct heap_state *heap_state(void) {
     static struct heap_state h;
@@ -44,7 +57,7 @@ static inline void *heap_map(size_t n) {
     return (uintptr_t)p > (uintptr_t)-4096 ? 0 : p;
 }
 
-static inline void *heap_alloc(size_t n) {
+HEAP_FN void *heap_alloc(size_t n) {
     struct heap_state *h = heap_state();
     struct heap_block *b;
     /* The header and the page rounding of a mapping must not wrap around: size_t
@@ -77,14 +90,14 @@ static inline void *heap_alloc(size_t n) {
     return b + 1;
 }
 
-static inline void *heap_calloc(size_t count, size_t size) {
+HEAP_FN void *heap_calloc(size_t count, size_t size) {
     if (size && count > ((size_t)-1) / size) return 0;
     void *p = heap_alloc(count * size);
     if (p) memset(p, 0, count * size);
     return p;
 }
 
-static inline void *heap_realloc(void *p, size_t n) {
+HEAP_FN void *heap_realloc(void *p, size_t n) {
     if (!p) return heap_alloc(n);
     struct heap_block *b = (struct heap_block *)p - 1;
     size_t have = b->cap - HEAP_HDR;
@@ -96,7 +109,7 @@ static inline void *heap_realloc(void *p, size_t n) {
     return q;
 }
 
-static inline void heap_free(void *p) {
+HEAP_FN void heap_free(void *p) {
     if (!p) return;
     struct heap_block *b = (struct heap_block *)p - 1;
     if (b->cap > ((size_t)1 << HEAP_MAX_K)) { munmap(b, b->cap); return; }

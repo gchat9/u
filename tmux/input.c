@@ -1,36 +1,30 @@
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
 #include "input.h"
 
-#include <unistd.h>
-#include <termios.h>
-#include <string.h>
+#include "../_sys/_.h"
 
 /* ================================================================== */
 /* Terminal raw mode                                                    */
 /* ================================================================== */
 
-static struct termios saved_termios;
-static bool           raw_active;
+static struct ktermios saved_termios;
+static bool            raw_active;
 
 void input_raw_mode(void)
 {
-    tcgetattr(STDIN_FILENO, &saved_termios);
+    ioctl(STDIN_FILENO, TCGETS, &saved_termios);
 
-    struct termios raw = saved_termios;
-    cfmakeraw(&raw);
-    /*
-     * VMIN=1, VTIME=0: blocking read, returns as soon as ≥1 byte arrives.
-     */
-    raw.c_cc[VMIN]  = 1;
-    raw.c_cc[VTIME] = 0;
+    struct ktermios raw = saved_termios;
+    termios_raw(&raw);
 
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
+    ioctl(STDIN_FILENO, TCSETSF, &raw);
     raw_active = true;
 }
 
 void input_restore(void)
 {
     if (raw_active) {
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_termios);
+        ioctl(STDIN_FILENO, TCSETSF, &saved_termios);
         raw_active = false;
     }
 }

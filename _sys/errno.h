@@ -12,6 +12,7 @@
 #define EEXIST          17  /* file exists */
 #define EXDEV           18  /* rename across file systems */
 #define ENOTDIR         20  /* not a directory */
+#define ENOEXEC           8  /* exec format error */
 #define EINVAL          22  /* invalid argument */
 #define ENFILE          23  /* too many open files in system */
 #define EMFILE          24  /* too many open files */
@@ -33,3 +34,5 @@
 #define EINPROGRESS    115  /* operation in progress */
 #define EAFNOSUPPORT    97  /* address family not supported */
 #define ENOTSOCK        88  /* not a socket */
+#define EPROTO          71  /* protocol error */
+#define EADDRINUSE      98  /* address already in use */

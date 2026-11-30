@@ -3,7 +3,6 @@
 #include "../_lib/vt.h"
 #include "../_lib/xterm_screen.h"
 #include "../tmux/config.h"   /* Style */
-#include <sys/types.h>
 
 int  x11_backend_init(void);
 int  x11_backend_rows(void);
@@ -23,7 +22,7 @@ int  x11_backend_lost(void);
  * the detached daemon, which would otherwise keep the window on screen. */
 void x11_backend_shutdown(void);
 void x11_backend_status(int row, int cols, int active,
-                        pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                        int child_pids[], bool wins_exist[], bool wins_alive[],
                         bool marked[]);
 
 /* Plain-text view, used by the scrollback viewer: UTF-8 drawn into the

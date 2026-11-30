@@ -118,7 +118,7 @@ static inline long write(int fd, const void *buf, size_t count)
     { _syscall3(64, fd, buf, count); }
 
 static inline long ppoll(struct pollfd *fds, unsigned long nfds,
-                         const struct timespec *ts, const sigset_t *sigmask)
+                         struct timespec *ts, const sigset_t *sigmask)
     { _syscall4(73, fds, nfds, ts, sigmask); }
 
 /*  poll(2) does not exist on aarch64; ppoll is the direct  */
@@ -183,6 +183,9 @@ static inline long socketpair(int domain, int type, int protocol, int sv[2])
 static inline long bind(int sockfd, const struct sockaddr *addr, int addrlen)
     { _syscall3(200, sockfd, addr, addrlen); }
 
+static inline long listen(int sockfd, int backlog)
+    { _syscall2(201, sockfd, backlog); }
+
 static inline long connect(int sockfd, const struct sockaddr *addr, int addrlen)
     { _syscall3(203, sockfd, addr, addrlen); }
 
@@ -199,6 +202,12 @@ static inline long recvfrom(int sockfd, void *buf, size_t len, int flags,
 
 static inline long setsockopt(int fd, int level, int name, const void *val, unsigned int len)
     { _syscall5(208, fd, level, name, val, len); }
+
+static inline long sendmsg(int sockfd, const struct msghdr *msg, int flags)
+    { _syscall3(211, sockfd, msg, flags); }
+
+static inline long recvmsg(int sockfd, struct msghdr *msg, int flags)
+    { _syscall3(212, sockfd, msg, flags); }
 
 static inline long munmap(void *addr, size_t length)
     { _syscall2(215, addr, length); }
@@ -225,6 +234,9 @@ static inline long mmap_raw(void *addr, size_t length, int prot, int flags,
 
 static inline long madvise(void *addr, size_t len, int advice)
     { _syscall3(233, addr, len, advice); }
+
+static inline long accept4(int sockfd, void *addr, void *addrlen, int flags)
+    { _syscall4(242, sockfd, addr, addrlen, flags); }
 
 static inline long wait4(int pid, int *status, int options, void *rusage)
     { _syscall4(260, pid, status, options, rusage); }

@@ -787,7 +787,7 @@ static uint8_t *map_file(const char *path, size_t *len)
     long n = lseek(fd, 0, SEEK_END);
     uint8_t *m = n > 0 ? mmap(0, (size_t)n, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
     close(fd);
-    if (m == MAP_FAILED) return NULL;
+    if (map_failed(m)) return NULL;
     *len = (size_t)n;
     return m;
 }
@@ -914,7 +914,7 @@ static int grid_init(uint16_t screen_w, uint16_t screen_h)
     size_t cells = (size_t)c * r;
     uint8_t *m = mmap(0, 4 * cells, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (m == MAP_FAILED) return 0;
+    if (map_failed(m)) return 0;
     if (planes) munmap(planes, planes_len);
     planes = m; planes_len = 4 * cells;
     cols = c; rows = r;

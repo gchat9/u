@@ -139,6 +139,12 @@ static inline long poll(struct pollfd *fds, unsigned long nfds,
                                   int timeout)
     { _syscall3(168, fds, nfds, timeout); }
 
+/* ppoll(2): like poll(), but the timeout is a timespec, and Linux writes the time
+ * left back to it, as select() did: a loop that counts down needs no clock. */
+static inline long ppoll(struct pollfd *fds, unsigned long nfds,
+                         struct timespec *ts, const sigset_t *sigmask)
+    { _syscall4(309, fds, nfds, ts, sigmask); }
+
 static inline long prctl(int opt, unsigned long arg2, unsigned long arg3,
                          unsigned long arg4, unsigned long arg5)
     { _syscall5(172, opt, arg2, arg3, arg4, arg5); }
@@ -204,6 +210,12 @@ static inline long connect(int sockfd,
                            const struct sockaddr *addr, int addrlen)
     { _syscall3(362, sockfd, addr, addrlen); }
 
+static inline long listen(int sockfd, int backlog)
+    { _syscall2(363, sockfd, backlog); }
+
+static inline long accept4(int sockfd, void *addr, void *addrlen, int flags)
+    { _syscall4(364, sockfd, addr, addrlen, flags); }
+
 static inline long setsockopt(int fd, int level, int name, const void *val, unsigned int len)
     { _syscall5(366, fd, level, name, val, len); }
 
@@ -212,9 +224,15 @@ static inline long sendto(int sockfd,
                           const struct sockaddr *dest_addr, int addrlen)
     { _syscall6(369, sockfd, buf, len, flags, dest_addr, addrlen); }
 
+static inline long sendmsg(int sockfd, const struct msghdr *msg, int flags)
+    { _syscall3(370, sockfd, msg, flags); }
+
 static inline long recvfrom(int sockfd, void *buf, size_t len, int flags,
                             struct sockaddr *src_addr, int *addrlen)
     { _syscall6(371, sockfd, buf, len, flags, src_addr, addrlen); }
+
+static inline long recvmsg(int sockfd, struct msghdr *msg, int flags)
+    { _syscall3(372, sockfd, msg, flags); }
 
 static inline long statx(int dirfd, const char *pathname, int flags,
                          unsigned int mask, struct statx *statxbuf)

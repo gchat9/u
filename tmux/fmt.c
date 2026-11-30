@@ -1,9 +1,10 @@
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
 #include "fmt.h"
 
-#include <errno.h>
+#include "../_sys/_.h"
+#include "../_lib/errstr.h"
+
 #include <stdarg.h>
-#include <string.h>
-#include <unistd.h>
 
 /* v in decimal at p: the digits of v / 10 first, then the last. */
 int put_u(char *p, unsigned v)
@@ -42,8 +43,7 @@ void warn_(const char *s, ...)
     va_end(ap);
 }
 
-void perr(const char *msg)
+void perr(const char *msg, int err)
 {
-    int e = errno;                    /* the strings are written with write() */
-    warn(msg, ": ", strerror(e), "\n");
+    warn(msg, ": ", errstr(err), "\n");
 }

@@ -57,12 +57,6 @@
 
 ////////////// syscalls
 
-static inline void exit(int code) {
-    _sa1(60, code);
-    asm volatile( "syscall" :: "r"(rax), "r"(rdi) : "memory" );
-    __builtin_unreachable();
-}
-
 static inline long read(int fd, void *buf, size_t count)
     { _syscall3(0, fd, buf, count); }
 
@@ -77,6 +71,12 @@ static inline long close(int fd)
 
 static inline long poll(struct pollfd *fds, unsigned long nfds, int timeout)
     { _syscall3(7, fds, nfds, timeout); }
+
+/* ppoll(2): like poll(), but the timeout is a timespec, and Linux writes the time
+ * left back to it, as select() did: a loop that counts down needs no clock. */
+static inline long ppoll(struct pollfd *fds, unsigned long nfds,
+                         struct timespec *ts, const sigset_t *sigmask)
+    { _syscall4(271, fds, nfds, ts, sigmask); }
 
 static inline long lseek(int fd, long offset, int whence)
     { _syscall3(8, fd, offset, whence); }
@@ -127,9 +127,6 @@ static inline long connect(int sockfd,
                            const struct sockaddr *addr, int addrlen)
     { _syscall3(42, sockfd, addr, addrlen); }
 
-static inline long bind(int sockfd, const struct sockaddr *addr, int addrlen)
-    { _syscall3(43, sockfd, addr, addrlen); }
-
 static inline long sendto(int sockfd,
                           const void *buf, size_t len, int flags,
                           const struct sockaddr *dest_addr, int addrlen)
@@ -138,6 +135,18 @@ static inline long sendto(int sockfd,
 static inline long recvfrom(int sockfd, void *buf, size_t len, int flags,
                             struct sockaddr *src_addr, int *addrlen)
     { _syscall6(45, sockfd, buf, len, flags, src_addr, addrlen); }
+
+static inline long sendmsg(int sockfd, const struct msghdr *msg, int flags)
+    { _syscall3(46, sockfd, msg, flags); }
+
+static inline long recvmsg(int sockfd, struct msghdr *msg, int flags)
+    { _syscall3(47, sockfd, msg, flags); }
+
+static inline long bind(int sockfd, const struct sockaddr *addr, int addrlen)
+    { _syscall3(49, sockfd, addr, addrlen); }
+
+static inline long listen(int sockfd, int backlog)
+    { _syscall2(50, sockfd, backlog); }
 
 static inline long socketpair(int domain, int type, int protocol, int sv[2])
     { _syscall4(53, domain, type, protocol, sv); }
@@ -152,6 +161,12 @@ static inline long clone(unsigned long flags, void *stack, int *ptid,
 static inline int execve(const char *pathname,
                           char *const argv[], char *const envp[])
     { _syscall3(59, pathname, argv, envp); }
+
+static inline void exit(int code) {
+    _sa1(60, code);
+    asm volatile( "syscall" :: "r"(rax), "r"(rdi) : "memory" );
+    __builtin_unreachable();
+}
 
 static inline long wait4(int pid, int *status, int options, void *rusage)
     { _syscall4(61, pid, status, options, rusage); }
@@ -210,6 +225,9 @@ static inline long symlinkat(const char *target, int newdirfd, const char *linkp
 
 static inline long readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsize)
     { _syscall4(267, dirfd, pathname, buf, bufsize); }
+
+static inline long accept4(int sockfd, void *addr, void *addrlen, int flags)
+    { _syscall4(288, sockfd, addr, addrlen, flags); }
 
 static inline long pipe2(int pipefd[2], int flags)
     { _syscall2(293, pipefd, flags); }

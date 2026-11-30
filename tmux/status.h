@@ -1,7 +1,6 @@
 #pragma once
 
 #include <stdbool.h>
-#include <sys/types.h>
 #include "config.h"  /* MAX_WINDOWS */
 #include "../_lib/vt.h"  /* Cell */
 
@@ -14,10 +13,14 @@
  * with the Style (see config.h) it should be drawn in. `emit` may be
  * called with n=0; implementations should handle that as a no-op.
  */
+/* The environment of the program, set by main() from the one it is given; the
+ * shells of the windows get it from there. */
+extern char *const *tmux_envp;
+
 typedef void (*StatusEmit)(void *ctx, const char *s, int n, Style style);
 
 void status_layout(StatusEmit emit, void *ctx, int cols, int active,
-                   pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                   int child_pids[], bool wins_exist[], bool wins_alive[],
                    bool marked[]);
 
 /*
@@ -26,7 +29,7 @@ void status_layout(StatusEmit emit, void *ctx, int cols, int active,
  * changed since the last time.
  */
 void status_cells(Cell *row, int cols, int active,
-                  pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                  int child_pids[], bool wins_exist[], bool wins_alive[],
                    bool marked[]);
 
 /* Write text into row at column x, in style st; returns the column after
@@ -36,6 +39,6 @@ int status_put(Cell *row, int cols, int x, const char *s, int n, Style st);
 #ifdef X11_BACKEND
 /* The X11 build draws the bar itself (x11_backend.c). */
 void status_draw(int rows, int cols, int active,
-                 pid_t child_pids[], bool wins_exist[], bool wins_alive[],
+                 int child_pids[], bool wins_exist[], bool wins_alive[],
                    bool marked[]);
 #endif

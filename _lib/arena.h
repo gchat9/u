@@ -14,7 +14,7 @@ static inline int arena_init(struct arena *a, size_t size)
 {
     a->base = mmap(0, size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (a->base == MAP_FAILED) {
+    if (map_failed(a->base)) {
         a->size = 0;
         return 1;
     }
@@ -32,7 +32,7 @@ static inline int arena_grow(struct arena *a, size_t needed)
     if (size < needed || size < a->size) size = needed;
 
     base = mremap(a->base, a->size, size, MREMAP_MAYMOVE);
-    if (base == MAP_FAILED) return 1;
+    if (map_failed(base)) return 1;
     a->base = base;
     a->size = size;
     return 0;
@@ -53,7 +53,7 @@ static inline int arena_read_all(struct arena *a, int fd, size_t *used)
 
 static inline int arena_destroy(struct arena *a)
 {
-    if (a->base == MAP_FAILED) return 0;
+    if (map_failed(a->base)) return 0;
     return munmap(a->base, a->size) < 0;
 }
 

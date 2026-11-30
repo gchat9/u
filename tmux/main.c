@@ -1,16 +1,12 @@
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <locale.h>
-#include <time.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
-#include <sys/wait.h>
-#include <termios.h>
+#ifndef X11_BACKEND
+/* The entry point is _start (see _sys/_.h): this build has no C library. */
+#define EXPORT__START 1
+#endif
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
+#include "../_sys/_.h"
+#include "../_lib/heap.h"
+#include "../_lib/sock.h"
+
 
 #include "pty.h"
 #include "../_lib/vt.h"
@@ -67,26 +63,15 @@ static void on_sighup  (int sig) { (void)sig; g_sighup = 1; }
 /* Timing                                                               */
 /* ================================================================== */
 
-#ifndef __linux__
-/* On Linux we use select()'s timeval update to track elapsed time
- * without any clock calls.  On other platforms we fall back to
- * clock_gettime(). */
-static long now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
-}
-#endif
-
 /*
  * Milliseconds until just after the next whole minute.
  * The +100ms fudge ensures we land just past the boundary.
  */
 static long ms_to_next_minute(void)
 {
-    time_t t       = time(NULL);
-    long secs_left = 60L - (long)(t % 60);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    long secs_left = 60L - (long)(ts.tv_sec % 60);
     return secs_left * 1000L + 100L;
 }
 
@@ -103,11 +88,11 @@ static void get_term_size(int *rows, int *cols)
     *cols = x11_backend_columns();
     return;
 #endif
-    struct winsize ws;
+    struct winsz ws = {0};
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0
-            && ws.ws_row > 0 && ws.ws_col > 0) {
-        *rows = ws.ws_row;
-        *cols = ws.ws_col;
+            && ws.row > 0 && ws.col > 0) {
+        *rows = ws.row;
+        *cols = ws.col;
     } else {
         *rows = 24;
         *cols = 80;
@@ -125,7 +110,10 @@ static int child_rows(void) { return g_rows > 1 ? g_rows - 1 : 1; }
 static void render_scrollback_view(void);
 #endif
 
-static void status_table(pid_t pids[], bool exist[], bool alive[], bool marked[])
+/* The environment, for the pane shells and the clock (see status.h). */
+char *const *tmux_envp;
+
+static void status_table(int pids[], bool exist[], bool alive[], bool marked[])
 {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         Window *w = g_wins[i];
@@ -142,7 +130,7 @@ static void status_table(pid_t pids[], bool exist[], bool alive[], bool marked[]
 static void set_status(void)
 {
     if (g_rows < 2) return;               /* no room for one */
-    pid_t pids[MAX_WINDOWS]; bool exist[MAX_WINDOWS], alive[MAX_WINDOWS], marked[MAX_WINDOWS];
+    int pids[MAX_WINDOWS]; bool exist[MAX_WINDOWS], alive[MAX_WINDOWS], marked[MAX_WINDOWS];
     status_table(pids, exist, alive, marked);
     Cell *row = render_status_row(&g_rs, child_rows());
     if (row) status_cells(row, g_cols, g_cur, pids, exist, alive, marked);
@@ -160,7 +148,7 @@ static void redraw_status(void)
     /* The cursor is kept current by xscr_render() itself (see render.c /
      * x11_backend.c); it fires on every content update, whereas this
      * status-bar redraw deliberately doesn't. */
-    pid_t pids[MAX_WINDOWS]; bool exist[MAX_WINDOWS], alive[MAX_WINDOWS], marked[MAX_WINDOWS];
+    int pids[MAX_WINDOWS]; bool exist[MAX_WINDOWS], alive[MAX_WINDOWS], marked[MAX_WINDOWS];
     status_table(pids, exist, alive, marked);
     status_draw(g_rows, g_cols, g_cur, pids, exist, alive, marked);
 #else
@@ -178,32 +166,6 @@ static void redraw_status(void)
 /* Window lifecycle                                                     */
 /* ================================================================== */
 
-/* Deep-copy a NULL-terminated argv array; returns NULL if src is NULL. */
-static char **argv_dup(char *const *src)
-{
-    if (!src) return NULL;
-    int n = 0;
-    while (src[n]) n++;
-    char **dst = calloc((size_t)(n + 1), sizeof(char *));
-    if (!dst) return NULL;
-    for (int i = 0; i < n; i++) {
-        dst[i] = strdup(src[i]);
-        if (!dst[i]) {          /* strdup failed: free what we have */
-            for (int j = 0; j < i; j++) free(dst[j]);
-            free(dst);
-            return NULL;
-        }
-    }
-    return dst;
-}
-
-static void argv_free(char **argv)
-{
-    if (!argv) return;
-    for (int i = 0; argv[i]; i++) free(argv[i]);
-    free(argv);
-}
-
 /*
  * Create window at slot idx.
  * argv: NULL = run DEFAULT_SHELL/$SHELL; non-NULL = exec that command.
@@ -211,15 +173,14 @@ static void argv_free(char **argv)
  */
 static Window *window_create(int idx, char *const *argv)
 {
-    Window *w = calloc(1, sizeof(Window));
+    Window *w = window_new();
     if (!w) return NULL;
 
     /* Store a copy first so it survives across respawns */
-    w->argv = argv_dup(argv);
+    w->argv = window_argv_dup(argv);
 
-    if (pty_open(&w->pty, child_rows(), g_cols, w->argv) < 0) {
-        argv_free(w->argv);
-        free(w);
+    if (pty_open(&w->pty, child_rows(), g_cols, w->argv, tmux_envp) < 0) {
+        window_delete(w);
         return NULL;
     }
 
@@ -237,8 +198,7 @@ static void window_free(int idx)
     g_wins[idx] = NULL;
     pty_close(&w->pty);
     vt_free(&w->vt);
-    argv_free(w->argv);
-    free(w);
+    window_delete(w);
 }
 
 static void window_inject_msg(Window *w, const char *msg)
@@ -266,7 +226,7 @@ static bool window_respawn(int idx)
 {
     Window *w = g_wins[idx];
     if (!w || w->alive) return false;
-    if (pty_open(&w->pty, child_rows(), g_cols, w->argv) < 0) return false;
+    if (pty_open(&w->pty, child_rows(), g_cols, w->argv, tmux_envp) < 0) return false;
     vt_free(&w->vt);
     vt_init(&w->vt, child_rows(), g_cols);
     w->alive = true;
@@ -294,7 +254,7 @@ static void observer_push(void)
  * just closes it.  'O' (observe) sets up the observer fd. */
 static void handle_session_conn(void)
 {
-    int conn = accept(g_session_sock, NULL, NULL);
+    int conn = (int)accept4(g_session_sock, NULL, NULL, SOCK_CLOEXEC);   /* the observer must not reach the programs */
     if (conn < 0) return;
 
     uint8_t type = 0;
@@ -364,7 +324,7 @@ static void auto_detach(void)
         ObsHeader _sig;
         memset(&_sig, 0, sizeof(_sig));
         _sig.rows = -1;
-        send(g_observer_fd, &_sig, sizeof(_sig), MSG_DONTWAIT);
+        sendto(g_observer_fd, &_sig, sizeof(_sig), MSG_DONTWAIT, NULL, 0);
         close(g_observer_fd);
         g_observer_fd = -1;
     }
@@ -384,7 +344,7 @@ static void auto_detach(void)
 #if SCROLLBACK_ENABLED
 /* One line of the scrollback view.  On a real terminal (the plain
  * build) it is written to stdout, dimmed if asked.  Under X11_BACKEND
- * there is no terminal to write to (see the note by the main select()
+ * there is no terminal to write to (see the note by the main poll()
  * loop), so it is drawn into the window's cells instead; the backend
  * wraps and scrolls just as a terminal would, so the two builds show the
  * same thing.  wrapped: the line goes on in the next call, as the screen
@@ -696,7 +656,7 @@ static void switch_to(int idx)
 static bool drain_pty(Window *w)
 {
     uint8_t buf[4096];
-    ssize_t n;
+    long n;
     bool    got_data = false;
 
     while ((n = read(w->pty.master, buf, sizeof(buf))) > 0) {
@@ -704,7 +664,7 @@ static bool drain_pty(Window *w)
         got_data = true;
     }
 
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+    if (n < 0 && n != -EAGAIN)
         w->alive = false;
 
     /* Answered here, for any window, not by whoever is displaying it. */
@@ -754,11 +714,41 @@ static void cleanup(void)
     }
 }
 
-static void die(const char *msg)
+/* The fds the event loop waits on, for poll(): fd_watch() adds one (a negative
+ * fd is none), fd_ready() says whether it can be read after the wait. */
+static struct pollfd g_pf[MAX_WINDOWS + 4];
+static int           g_npf;
+
+static void fd_watch(int fd)
+{
+    if (fd < 0) return;
+    g_pf[g_npf].fd      = fd;
+    g_pf[g_npf].events  = POLLIN;
+    g_pf[g_npf].revents = 0;
+    g_npf++;
+}
+
+static int fd_ready(int fd)
+{
+    for (int i = 0; i < g_npf; i++)
+        if (g_pf[i].fd == fd)
+            return (g_pf[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+    return 0;
+}
+
+/* err: the error, as -errno (a system call's result) */
+static void die(const char *msg, int err)
 {
     cleanup();
-    perr(msg);
+    perr(msg, err);
     exit(1);
+}
+
+/* signal(): the handler is installed to restart an interrupted call, as the C
+ * library's signal() does. */
+static void handle(int sig, void (*h)(int))
+{
+    sigaction_(sig, h, SA_RESTART);
 }
 
 /* ================================================================== */
@@ -806,16 +796,13 @@ static void pty_write_all(Window *w, const uint8_t *b, size_t n)
 {
     int stalled = 0;
     while (n) {
-        ssize_t r = write(w->pty.master, b, n);
+        long r = write(w->pty.master, b, n);
         if (r > 0) { b += r; n -= (size_t)r; stalled = 0; continue; }
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 && errno != EAGAIN) return;           /* the program is gone */
-        fd_set rf, wf;
-        FD_ZERO(&rf); FD_ZERO(&wf);
-        FD_SET(w->pty.master, &rf); FD_SET(w->pty.master, &wf);
-        struct timeval tv = { 0, 100000 };
-        int ready = select(w->pty.master + 1, &rf, &wf, NULL, &tv);
-        if (ready > 0 && FD_ISSET(w->pty.master, &rf) && drain_pty(w))
+        if (r == -EINTR) continue;
+        if (r < 0 && r != -EAGAIN) return;              /* the program is gone */
+        struct pollfd pf = { .fd = w->pty.master, .events = POLLIN | POLLOUT };
+        int ready = (int)poll(&pf, 1, 100);
+        if (ready > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR)) && drain_pty(w))
             g_pty_drained = true;
         if (ready <= 0 && ++stalled >= 10) return;
         if (ready > 0) stalled = 0;
@@ -1065,8 +1052,8 @@ static int parse_args(int argc, char *argv[],
         } else {
             /* NULL-terminated array pointing into argv (no string copies
              * needed: argv is valid for the lifetime of the process) */
-            char **spec = calloc((size_t)(arg_count + 1), sizeof(char *));
-            if (!spec) { perr("mux"); exit(1); }
+            char **spec = window_argv_alloc((size_t)(arg_count + 1));
+            if (!spec) { perr("mux", ENOMEM); exit(1); }
             for (int j = 0; j < arg_count; j++)
                 spec[j] = argv[arg_start + j];
             spec[arg_count] = NULL;
@@ -1080,9 +1067,9 @@ static int parse_args(int argc, char *argv[],
     return nwin > 0 ? nwin : 1;
 }
 
-int main(int argc, char *argv[])
+static int tmux_main(int argc, char *argv[])
 {
-    setlocale(LC_ALL, "");
+    tmux_envp = argv + argc + 1;   /* the environment follows argv (NULL-ended) */
 
     /* Install our signal dispositions before anything below can fork a
      * child (window_create() does, for the very first window). Signal
@@ -1101,12 +1088,12 @@ int main(int argc, char *argv[])
      * resets them to default for children regardless of what was
      * inherited), and SIGPIPE is IGNORE, but consistently for every
      * window rather than only windows created after this point. */
-    signal(SIGWINCH, on_sigwinch);
-    signal(SIGCHLD,  on_sigchld);
-    signal(SIGTERM,  on_sigterm);
-    signal(SIGINT,   on_sigterm);
-    signal(SIGHUP,   on_sighup);
-    signal(SIGPIPE,  SIG_IGN);
+    handle(SIGWINCH, on_sigwinch);
+    handle(SIGCHLD,  on_sigchld);
+    handle(SIGTERM,  on_sigterm);
+    handle(SIGINT,   on_sigterm);
+    handle(SIGHUP,   on_sighup);
+    handle(SIGPIPE,  SIG_IGN);
 
 #ifdef X11_BACKEND
     if (x11_backend_init() < 0) return 1;
@@ -1122,7 +1109,6 @@ int main(int argc, char *argv[])
          */
         int new_sess_fd = -1, obs_fd = -1;
         int attach_rc = session_attach(g_wins, &g_cur, &new_sess_fd, &obs_fd);
-        if (attach_rc == -2) return 0;   /* observed and done */
         if (attach_rc < 0) {
             warn("mux: attach failed\n");
             return 1;
@@ -1166,13 +1152,14 @@ int main(int argc, char *argv[])
          * if another session is already listening it will fail with EADDRINUSE,
          * which is how we prevent two independent sessions from fighting.
          */
-        g_session_sock = session_listen();
-        if (g_session_sock < 0) {
+        int listen_rc = session_listen();
+        if (listen_rc < 0) {
             /* session_listen printed the error; check for the common case */
-            if (errno == EADDRINUSE)
+            if (listen_rc == -EADDRINUSE)
                 warn("mux: session already exists (use 'mux attach')\n");
             return 1;
         }
+        g_session_sock = listen_rc;
 
 #ifdef X11_BACKEND
         g_rows = x11_backend_rows(); g_cols = x11_backend_columns();
@@ -1205,7 +1192,7 @@ int main(int argc, char *argv[])
                 return 1;
             }
             if (first_slot < 0) first_slot = slot;
-            free(win_specs[w]);
+            window_spec_free(win_specs[w]);
         }
         g_cur = first_slot >= 0 ? first_slot : 0;
     }
@@ -1222,11 +1209,9 @@ int main(int argc, char *argv[])
 
     /*
      * Countdown timers.  Rather than calling clock_gettime() on every
-     * loop iteration, we let Linux's select() tell us how much time is
-     * left in the timeval after it returns.  We subtract that from our
+     * loop iteration, we let Linux's ppoll() tell us how much time is
+     * left in the timespec after it returns.  We subtract that from our
      * countdown timers.  No clock syscalls needed in the hot path.
-     *
-     * On non-Linux platforms we fall back to now_ms().
      */
     long clock_remaining_ms = ms_to_next_minute();
     long label_remaining_ms = LABEL_REFRESH_MS;
@@ -1305,12 +1290,12 @@ int main(int argc, char *argv[])
                 (void)write(STDOUT_FILENO, "\033[?1049h", 8);
                 input_raw_mode();
 #endif
-                signal(SIGWINCH, on_sigwinch);
-                signal(SIGCHLD,  on_sigchld);
-                signal(SIGTERM,  on_sigterm);
-                signal(SIGINT,   on_sigterm);
-                signal(SIGHUP,   on_sighup);
-                signal(SIGPIPE,  SIG_IGN);
+                handle(SIGWINCH, on_sigwinch);
+                handle(SIGCHLD,  on_sigchld);
+                handle(SIGTERM,  on_sigterm);
+                handle(SIGINT,   on_sigterm);
+                handle(SIGHUP,   on_sighup);
+                handle(SIGPIPE,  SIG_IGN);
                 int crows = child_rows();
                 for (int i = 0; i < MAX_WINDOWS; i++) {
                     if (!g_wins[i]) continue;
@@ -1332,8 +1317,8 @@ int main(int argc, char *argv[])
 
         if (g_child) {
             g_child = 0;
-            int status; pid_t pid;
-            while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+            int status; int pid;
+            while ((pid = (int)wait4(-1, &status, WNOHANG, NULL)) > 0) {
                 for (int i = 0; i < MAX_WINDOWS; i++) {
                     if (!g_wins[i] || g_wins[i]->pty.child != pid) continue;
                     Window *w = g_wins[i];
@@ -1362,14 +1347,13 @@ int main(int argc, char *argv[])
                 }
             }
             /* The last window may just have gone: leave now instead of
-             * blocking in select() until some unrelated event (under
+             * blocking in poll() until some unrelated event (under
              * X11_BACKEND, any key press) wakes us up. */
             if (g_quit) continue;
         }
 
         /* Build fd set */
-        fd_set rfds;
-        FD_ZERO(&rfds);
+        g_npf = 0;
 #ifdef X11_BACKEND
         /* X11_BACKEND is a self-contained GUI program: all user
          * interaction goes through its own window, never through
@@ -1382,41 +1366,33 @@ int main(int argc, char *argv[])
          * kernel itself turns a Ctrl-C typed there into a real SIGINT
          * delivered straight to this process, handled the same as any
          * other SIGINT (see on_sigterm). */
-        int maxfd = -1;
 #else
-        FD_SET(STDIN_FILENO, &rfds);
-        int maxfd = STDIN_FILENO;
+        fd_watch(STDIN_FILENO);
 #endif
         for (int i = 0; i < MAX_WINDOWS; i++) {
             Window *w = g_wins[i];
             if (w && w->alive && w->pty.master >= 0) {
-                FD_SET(w->pty.master, &rfds);
-                if (w->pty.master > maxfd) maxfd = w->pty.master;
+                fd_watch(w->pty.master);
             }
         }
         if (g_session_sock >= 0) {
-            FD_SET(g_session_sock, &rfds);
-            if (g_session_sock > maxfd) maxfd = g_session_sock;
+            fd_watch(g_session_sock);
         }
         if (g_observer_fd >= 0) {
-            FD_SET(g_observer_fd, &rfds);
-            if (g_observer_fd > maxfd) maxfd = g_observer_fd;
+            fd_watch(g_observer_fd);
         }
 #ifdef X11_BACKEND
         /* Watch the X11 connection itself so KeyPress/Expose activity
-         * wakes select() promptly instead of waiting for unrelated PTY
+         * wakes poll() promptly instead of waiting for unrelated PTY
          * output, real-stdin input, or the (up to ~60s) clock timer. */
         int x11fd = x11_backend_fd();
-        if (x11fd >= 0) {
-            FD_SET(x11fd, &rfds);
-            if (x11fd > maxfd) maxfd = x11fd;
-        }
+        fd_watch(x11fd);
 #endif
 
         /*
          * ESC disambiguation: if a bare ESC is sitting in the input buffer,
-         * start its timer NOW — before we compute the select() timeout.
-         * Previously this was done after select(), which meant the first
+         * start its timer NOW — before we compute the poll() timeout.
+         * Previously this was done after poll(), which meant the first
          * loop iteration after reading ESC used clock_remaining (up to ~60s)
          * as the timeout instead of ESC_TIMEOUT_MS, so bare ESC was delayed
          * by up to a full minute rather than 20ms.
@@ -1441,30 +1417,14 @@ int main(int argc, char *argv[])
             timeout_ms = esc_remaining_ms;
         if (timeout_ms < 0) timeout_ms = 0;
 
-        struct timeval tv = {
-            .tv_sec  = timeout_ms / 1000,
-            .tv_usec = (timeout_ms % 1000) * 1000,
-        };
-        int rc = select(maxfd + 1, &rfds, NULL, NULL, &tv);
-        if (rc < 0) { if (errno == EINTR) continue; die("select"); }
+        struct timespec left = { timeout_ms / 1000, (timeout_ms % 1000) * 1000000L };
+        long rc = ppoll(g_pf, g_npf, &left, NULL);
+        if (rc < 0) { if (rc == -EINTR) continue; die("poll", (int)-rc); }
 
-        /*
-         * Subtract elapsed time from our countdown timers.
-         *
-         * On Linux, select() updates tv with the time remaining, so
-         * elapsed = timeout_ms - remaining.  No clock syscall needed.
-         * On other platforms, use now_ms() as a fallback.
-         */
-#ifdef __linux__
-        long remaining_ms = tv.tv_sec * 1000L + tv.tv_usec / 1000L;
-        long elapsed_ms   = timeout_ms - remaining_ms;
-        if (elapsed_ms < 0) elapsed_ms = 0;
-#else
-        static long _last_ms;
-        long _now = now_ms();
-        long elapsed_ms = (_last_ms > 0) ? (_now - _last_ms) : 0;
-        _last_ms = _now;
-#endif
+        /* Subtract elapsed time from our countdown timers: what the wait was
+         * given, less what ppoll() says it left (all of it, if it timed out). */
+        long elapsed_ms = timeout_ms - (left.tv_sec * 1000 + left.tv_nsec / 1000000);
+        if (rc == 0 || elapsed_ms < 0) elapsed_ms = rc == 0 ? timeout_ms : 0;
 
         clock_remaining_ms -= elapsed_ms;
         label_remaining_ms -= elapsed_ms;
@@ -1482,7 +1442,7 @@ int main(int argc, char *argv[])
          * discarded the window's contents while another window covered
          * it), a resize (new grid size: tell every window and pty) and/or KeyPress (queued as translated bytes by xterm_wait,
          * fed through the same FSM as real-stdin bytes below). */
-        if (x11fd >= 0 && FD_ISSET(x11fd, &rfds)) {
+        if (x11fd >= 0 && fd_ready(x11fd)) {
             x11_backend_app_cursor(shown_app_cursor());
             if (x11_backend_wait(0)) {
                 if (x11_backend_rows() != g_rows ||
@@ -1547,13 +1507,13 @@ int main(int argc, char *argv[])
 #endif
 
         /* Incoming session connection (observe or stray attach) */
-        if (g_session_sock >= 0 && FD_ISSET(g_session_sock, &rfds))
+        if (g_session_sock >= 0 && fd_ready(g_session_sock))
             handle_session_conn();
 
         /* Observer commands: parse K/W typed protocol */
-        if (g_observer_fd >= 0 && FD_ISSET(g_observer_fd, &rfds)) {
+        if (g_observer_fd >= 0 && fd_ready(g_observer_fd)) {
             uint8_t type;
-            ssize_t r = read(g_observer_fd, &type, 1);
+            long r = read(g_observer_fd, &type, 1);
             if (r <= 0) {
                 close(g_observer_fd);
                 g_observer_fd = -1;
@@ -1565,9 +1525,9 @@ int main(int argc, char *argv[])
                     /* A stream socket may hand over less than asked for
                      * (a pasted text makes long packets): take all of it,
                      * or the rest would be read as the next packet. */
-                    ssize_t got = 0;
+                    long got = 0;
                     while (got < klen) {
-                        ssize_t r = read(g_observer_fd, kbuf + got, (size_t)(klen - got));
+                        long r = read(g_observer_fd, kbuf + got, (size_t)(klen - got));
                         if (r <= 0) break;
                         got += r;
                     }
@@ -1623,7 +1583,7 @@ int main(int argc, char *argv[])
         /* PTY masters */
         for (int i = 0; i < MAX_WINDOWS; i++) {
             Window *w = g_wins[i];
-            if (!w || w->pty.master < 0 || !FD_ISSET(w->pty.master, &rfds)) continue;
+            if (!w || w->pty.master < 0 || !fd_ready(w->pty.master)) continue;
             if (drain_pty(w) && i == g_cur) {
                 if (!g_scrollback_mode) {
 #ifdef X11_BACKEND
@@ -1640,7 +1600,7 @@ int main(int argc, char *argv[])
              * reparented to init, so SIGCHLD never fires for them) and also
              * any SIGCHLD/drain_pty race in the normal case.
              * drain_pty() sets alive=false on EIO; we act on it here before
-             * the next select() would spin forever on the dead fd.
+             * the next poll() would spin forever on the dead fd.
              */
             if (!w->alive && w->pty.master >= 0) {
 #if REMAIN_ON_EXIT
@@ -1664,17 +1624,17 @@ int main(int argc, char *argv[])
 
 #ifndef X11_BACKEND
         /* stdin */
-        if (FD_ISSET(STDIN_FILENO, &rfds)) {
+        if (fd_ready(STDIN_FILENO)) {
             uint8_t buf[256];
-            ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
-            if (n < 0 && errno != EINTR) die("read stdin");
+            long n = read(STDIN_FILENO, buf, sizeof(buf));
+            if (n < 0 && n != -EINTR) die("read stdin", (int)-n);
             if (n == 0) {
                 /* Controlling terminal closed (not always delivered as a
                  * clean SIGHUP, e.g. some non-SSH connection methods) —
                  * treat exactly like SIGHUP: auto-detach instead of exiting. */
                 auto_detach();   /* never returns */
             }
-            for (ssize_t i = 0; i < n; i++) {
+            for (long i = 0; i < n; i++) {
 #if SCROLLBACK_ENABLED
                 if (scrollback_feed(buf[i], i == n - 1)) continue;
 #endif
@@ -1690,3 +1650,18 @@ int main(int argc, char *argv[])
     cleanup();
     return 0;
 }
+
+#ifdef EXPORT__START
+/* noinline: _start is naked and calls main(); inlined there, main's locals
+ * would be placed over argv and envp (see _arch/x86_64.h). */
+__attribute__((noreturn, noinline)) static void main(int argc, char **argv)
+{
+    exit(tmux_main(argc, argv));
+    __builtin_unreachable();         /* exit() is not declared noreturn in _arch/ */
+}
+#else
+int main(int argc, char *argv[])        /* xtmux: the C library's crt calls it */
+{
+    return tmux_main(argc, argv);
+}
+#endif

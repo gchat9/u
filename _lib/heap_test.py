@@ -12,16 +12,23 @@ TARGETS = [("host", os.environ.get("CC", "gcc"), [], []),
            ("armhf", "arm-linux-gnueabihf-gcc", ["-mcpu=cortex-a15", "-mthumb"], ["qemu-arm"]),
            ("aarch64", "aarch64-linux-gnu-gcc", [], ["qemu-aarch64"]),
            ("riscv64", "riscv64-linux-gnu-gcc", [], ["qemu-riscv64"])]
+def qemu(n):    # the user-mode emulator: qemu-arm, or Debian's static qemu-arm-static
+    return shutil.which(n) or shutil.which(n + "-static")
+TARGETS = [(n, cc, extra, [qemu(r[0]) or r[0]] if r else []) for n, cc, extra, r in TARGETS]
+# Each target twice: a heap of its own (the default), and the shared one (HEAP_EXTERN,
+# with heap.c linked), as the test is the same.
+MODES = [("", [], []), ("+extern", ["-DHEAP_EXTERN"], [os.path.join(HERE, "heap.c")])]
 ok = fail = 0
-for name, cc, extra, runner in TARGETS:
+for (name, cc, extra, runner), (mname, mflags, msrcs) in ((t, m) for t in TARGETS for m in MODES):
     if not shutil.which(cc) or (runner and not shutil.which(runner[0])):
         print("  SKIP %s: no %s%s" % (name, cc, " or " + runner[0] if runner else "")); continue
+    name += mname
     exe = os.path.join(tmp, "heap_test_" + name)
     b = subprocess.run([cc, "-Os", "-Wall", "-Wextra", "-static", "-nostdlib", "-ffreestanding",
                         "-fno-stack-protector", "-fno-pic", "-fno-pie", "-no-pie", "-fomit-frame-pointer",
-                        "-Wno-attributes", *extra, "-Wl,-z,max-page-size=0x1000", "-Wl,--build-id=none",
+                        "-Wno-attributes", *extra, *mflags, "-Wl,-z,max-page-size=0x1000", "-Wl,--build-id=none",
                         "-Wl,-T," + os.path.join(HERE, "..", "_sys", "cleanup-re+rw.ld"),
-                        os.path.join(HERE, "heap_test.c"), "-o", exe], capture_output=True, text=True)
+                        os.path.join(HERE, "heap_test.c"), *msrcs, "-o", exe], capture_output=True, text=True)
     if b.returncode:
         fail += 1; print("  FAIL %s: does not build\n%s" % (name, b.stderr[-600:])); continue
     try:

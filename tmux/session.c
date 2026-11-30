@@ -27,6 +27,7 @@
  *   Daemon exits; the attaching client rebinds the socket.
  */
 
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
 #include "session.h"
 #include "../_lib/vt.h"
 #include "pty.h"
@@ -40,21 +41,9 @@
 #include "x11_backend.h"
 #endif
 
-#include <time.h>
-#include <stddef.h>
-#include <signal.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
-#include <sys/un.h>
-#include <sys/stat.h>
-#include <termios.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
-#include <errno.h>
+#include "../_sys/_.h"
+#include "../_lib/heap.h"
+#include "../_lib/sock.h"
 
 #define PROTO_MAGIC   0x55544D58u
 #define PROTO_VERSION 2u
@@ -63,12 +52,14 @@
 /* I/O helpers                                                          */
 /* ------------------------------------------------------------------ */
 
+/* The helpers of the protocol return 0, or -errno: the caller reports the error,
+ * or passes it on.  An interrupted read or write is done again. */
 static int write_all(int fd, const void *buf, size_t n)
 {
     const char *p = buf;
     while (n) {
-        ssize_t r = write(fd, p, n);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        long r = write(fd, p, n);
+        if (r < 0) { if (r == -EINTR) continue; return (int)r; }
         p += r; n -= (size_t)r;
     }
     return 0;
@@ -78,13 +69,16 @@ static int read_all(int fd, void *buf, size_t n)
 {
     char *p = buf;
     while (n) {
-        ssize_t r = read(fd, p, n);
-        if (r < 0) { if (errno == EINTR) continue; return -1; }
-        if (r == 0) { errno = ECONNRESET; return -1; }
+        long r = read(fd, p, n);
+        if (r < 0) { if (r == -EINTR) continue; return (int)r; }
+        if (r == 0) return -ECONNRESET;
         p += r; n -= (size_t)r;
     }
     return 0;
 }
+
+/* Returns the error of a helper, if it failed (-errno), from the function. */
+#define TRY(e) do { int t_ = (e); if (t_ < 0) return t_; } while (0)
 
 /* Size of whatever we display on: the terminal, or under X11_BACKEND our
  * window's grid (a terminal that happened to launch us is irrelevant, and
@@ -95,10 +89,10 @@ static void obs_screen_size(int *rows, int *cols)
     *rows = x11_backend_rows();
     *cols = x11_backend_columns();
 #else
-    struct winsize ws = {0};
+    struct winsz ws = {0};
     ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws);
-    *rows = ws.ws_row > 0 ? ws.ws_row : 24;
-    *cols = ws.ws_col > 0 ? ws.ws_col : 80;
+    *rows = ws.row > 0 ? ws.row : 24;
+    *cols = ws.col > 0 ? ws.col : 80;
 #endif
 }
 
@@ -127,7 +121,8 @@ static int send_fds(int sock, int *fds, int n)
     cmsg->cmsg_len   = CMSG_LEN((size_t)n * sizeof(int));
     memcpy(CMSG_DATA(cmsg), fds, (size_t)n * sizeof(int));
 
-    return sendmsg(sock, &msg, 0) < 0 ? -1 : 0;
+    long r = sendmsg(sock, &msg, 0);
+    return r < 0 ? (int)r : 0;
 }
 
 static int recv_fds(int sock, int *fds, int n)
@@ -144,15 +139,13 @@ static int recv_fds(int sock, int *fds, int n)
         .msg_control    = cmsgbuf,
         .msg_controllen = sizeof(cmsgbuf),
     };
-    if (recvmsg(sock, &msg, 0) < 0) return -1;
+    long r = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);   /* a pty master must not reach the programs */
+    if (r < 0) return (int)r;
 
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (!cmsg || cmsg->cmsg_type != SCM_RIGHTS) {
-        errno = EPROTO;
-        return -1;
-    }
+    if (!cmsg || cmsg->cmsg_type != SCM_RIGHTS) return -EPROTO;
     int got = (int)((cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-    if (got != n) { errno = EPROTO; return -1; }
+    if (got != n) return -EPROTO;
 
     memcpy(fds, CMSG_DATA(cmsg), (size_t)n * sizeof(int));
     return 0;
@@ -176,43 +169,43 @@ static int send_session(int fd, Window *wins[], int cur)
     uint8_t  ucur  = (uint8_t)cur;
     uint8_t  unfds = (uint8_t)nfds;
 
-    if (write_all(fd, &magic, 4) < 0) return -1;
-    if (write_all(fd, &ver,   1) < 0) return -1;
-    if (write_all(fd, &ucur,  1) < 0) return -1;
-    if (write_all(fd, &unfds, 1) < 0) return -1;
+    TRY(write_all(fd, &magic, 4));
+    TRY(write_all(fd, &ver,   1));
+    TRY(write_all(fd, &ucur,  1));
+    TRY(write_all(fd, &unfds, 1));
 
     for (int i = 0; i < MAX_WINDOWS; i++) {
         uint8_t exists = wins[i] ? 1 : 0;
-        if (write_all(fd, &exists, 1) < 0) return -1;
+        TRY(write_all(fd, &exists, 1));
         if (!exists) continue;
 
         Window *w = wins[i];
 
         uint8_t alive = w->alive ? 1 : 0;
-        if (write_all(fd, &alive, 1) < 0) return -1;
+        TRY(write_all(fd, &alive, 1));
         uint8_t bell = w->bell ? 1 : 0;
-        if (write_all(fd, &bell, 1) < 0) return -1;
+        TRY(write_all(fd, &bell, 1));
 
         /* Child PID — needed by the new process for /proc/<pid>/comm */
         int32_t cpid = (int32_t)w->pty.child;
-        if (write_all(fd, &cpid, 4) < 0) return -1;
+        TRY(write_all(fd, &cpid, 4));
 
         /* argv */
         uint16_t argc = 0;
         if (w->argv) while (w->argv[argc]) argc++;
-        if (write_all(fd, &argc, 2) < 0) return -1;
+        TRY(write_all(fd, &argc, 2));
         for (uint16_t j = 0; j < argc; j++) {
             uint16_t slen = (uint16_t)strlen(w->argv[j]);
-            if (write_all(fd, &slen,       2)    < 0) return -1;
-            if (write_all(fd, w->argv[j], slen)  < 0) return -1;
+            TRY(write_all(fd, &slen,       2));
+            TRY(write_all(fd, w->argv[j], slen));
         }
 
-        /* VT state (includes cell grids) */
-        if (vt_serialize(&w->vt, fd) < 0) return -1;
+        /* VT state (includes cell grids); its own errors have no -errno */
+        if (vt_serialize(&w->vt, fd) < 0) return -EIO;
     }
 
     /* All PTY master fds in one SCM_RIGHTS message */
-    if (nfds > 0 && send_fds(fd, pty_fds, nfds) < 0) return -1;
+    if (nfds > 0) TRY(send_fds(fd, pty_fds, nfds));
 
     return 0;
 }
@@ -226,12 +219,12 @@ static int recv_session(int fd, Window *wins[], int *cur_out)
     uint32_t magic;
     uint8_t  ver, ucur, unfds;
 
-    if (read_all(fd, &magic, 4) < 0) return -1;
-    if (magic != PROTO_MAGIC) { errno = EPROTO; return -1; }
-    if (read_all(fd, &ver,   1) < 0) return -1;
-    if (ver != PROTO_VERSION)  { errno = EPROTO; return -1; }
-    if (read_all(fd, &ucur,  1) < 0) return -1;
-    if (read_all(fd, &unfds, 1) < 0) return -1;
+    TRY(read_all(fd, &magic, 4));
+    if (magic != PROTO_MAGIC) return -EPROTO;
+    TRY(read_all(fd, &ver,   1));
+    if (ver != PROTO_VERSION) return -EPROTO;
+    TRY(read_all(fd, &ucur,  1));
+    TRY(read_all(fd, &unfds, 1));
 
     *cur_out = ucur;
 
@@ -241,60 +234,60 @@ static int recv_session(int fd, Window *wins[], int *cur_out)
 
     for (int i = 0; i < MAX_WINDOWS; i++) {
         uint8_t exists;
-        if (read_all(fd, &exists, 1) < 0) return -1;
+        TRY(read_all(fd, &exists, 1));
         if (!exists) { wins[i] = NULL; continue; }
 
-        Window *w = calloc(1, sizeof(Window));
-        if (!w) return -1;
+        Window *w = window_new();
+        if (!w) return -ENOMEM;
         wins[i]          = w;
         w->pty.master    = -1;  /* filled from SCM_RIGHTS below */
         w->pty.child     = 0;   /* unknown after re-attach; EIO detects death */
 
         uint8_t alive;
-        if (read_all(fd, &alive, 1) < 0) return -1;
+        TRY(read_all(fd, &alive, 1));
         w->alive = alive;
 
         uint8_t bell;
-        if (read_all(fd, &bell, 1) < 0) return -1;
+        TRY(read_all(fd, &bell, 1));
         w->bell = bell != 0;
 
         int32_t cpid;
-        if (read_all(fd, &cpid, 4) < 0) return -1;
-        w->pty.child = (pid_t)cpid;
+        TRY(read_all(fd, &cpid, 4));
+        w->pty.child = (int)cpid;
 
         /* argv */
         uint16_t argc;
-        if (read_all(fd, &argc, 2) < 0) return -1;
+        TRY(read_all(fd, &argc, 2));
         if (argc > 0) {
-            w->argv = calloc((size_t)(argc + 1), sizeof(char *));
-            if (!w->argv) return -1;
+            w->argv = window_argv_alloc((size_t)argc + 1);
+            if (!w->argv) return -ENOMEM;
             for (uint16_t j = 0; j < argc; j++) {
                 uint16_t slen;
-                if (read_all(fd, &slen, 2) < 0) return -1;
-                w->argv[j] = calloc(1, (size_t)slen + 1);
-                if (!w->argv[j]) return -1;
-                if (read_all(fd, w->argv[j], slen) < 0) return -1;
-                /* NUL is already there from calloc */
+                TRY(read_all(fd, &slen, 2));
+                w->argv[j] = window_str_alloc((size_t)slen + 1);
+                if (!w->argv[j]) return -ENOMEM;
+                TRY(read_all(fd, w->argv[j], slen));
+                /* NUL is already there: the memory is zeroed */
             }
         }
 
         /* VT state */
-        if (vt_deserialize(&w->vt, fd) < 0) return -1;
+        if (vt_deserialize(&w->vt, fd) < 0) return -EIO;
 
         if (w->alive) pty_slot[nfds_seen++] = i;
     }
 
-    if (nfds_seen != (int)unfds) { errno = EPROTO; return -1; }
+    if (nfds_seen != (int)unfds) return -EPROTO;
 
     /* Receive PTY master fds and assign them in slot order */
     if (unfds > 0) {
         int ptyfds[MAX_WINDOWS];
-        if (recv_fds(fd, ptyfds, (int)unfds) < 0) return -1;
+        TRY(recv_fds(fd, ptyfds, (int)unfds));
         for (int k = 0; k < (int)unfds; k++) {
             int slot = pty_slot[k];
             wins[slot]->pty.master = ptyfds[k];
             /* pty_open sets O_NONBLOCK; replicate that here */
-            int fl = fcntl(ptyfds[k], F_GETFL);
+            long fl = fcntl(ptyfds[k], F_GETFL, 0);
             if (fl >= 0) fcntl(ptyfds[k], F_SETFL, fl | O_NONBLOCK);
         }
     }
@@ -333,12 +326,12 @@ void window_answer_cpr(Window *w)
 static int daemon_pump(Window *w)
 {
     uint8_t buf[4096];
-    ssize_t n = read(w->pty.master, buf, sizeof buf);
+    long n = read(w->pty.master, buf, sizeof buf);
     if (n > 0) {
         vt_feed(&w->vt, buf, (size_t)n);
         window_answer_cpr(w);
     }
-    return n > 0 || (n < 0 && errno == EAGAIN) ? 0 : -1;
+    return n > 0 || n == -EAGAIN ? 0 : -1;
 }
 
 /* Serve one connection.  Returns 1 if it was an attach that got the whole
@@ -347,8 +340,9 @@ static int daemon_pump(Window *w)
  * dropped and the daemon carries on. */
 static int daemon_serve(int sock, Window *wins[], int cur)
 {
-    int conn = accept(sock, NULL, NULL);
-    if (conn < 0) return 0;
+    long c = accept4(sock, NULL, NULL, SOCK_CLOEXEC);
+    if (c < 0) return 0;
+    int conn = (int)c;
 
     /* The programs wait on us: a client that connects and then says nothing
      * (or stops reading) must not hold them up for long. */
@@ -388,9 +382,10 @@ static void daemon_run(int sock, Window *wins[], int cur)
     p[MAX_WINDOWS].events = POLLIN;
 
     for (;;) {
-        if (poll(p, MAX_WINDOWS + 1, -1) < 0) {
-            if (errno == EINTR) continue;
-            _exit(1);
+        long pr = poll(p, MAX_WINDOWS + 1, -1);
+        if (pr < 0) {
+            if (pr == -EINTR) continue;
+            exit(1);
         }
 
         /* Keep every program's output going: a program whose pty is not
@@ -405,7 +400,7 @@ static void daemon_run(int sock, Window *wins[], int cur)
              * the session will call session_rebind() to rebind the path.
              * Unlinking by path here would race against that and delete
              * their fresh socket. */
-            _exit(0);
+            exit(0);
         }
     }
 }
@@ -416,39 +411,39 @@ static void daemon_run(int sock, Window *wins[], int cur)
 
 int session_listen(void)
 {
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock < 0) { perr("mux: socket"); return -1; }
-
-    /* Close-on-exec so the socket is not inherited by child shells */
-    fcntl(sock, F_SETFD, FD_CLOEXEC);
+    /* close-on-exec: the programs of the windows must not inherit it */
+    long s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { perr("mux: socket", (int)-s); return (int)s; }
+    int sock = (int)s;
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    strlcpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path));
 
     /* Check whether the socket is live before touching it.
      * Connect with a throw-away fd: success means a daemon is already
      * listening → refuse.  ECONNREFUSED / ENOENT means stale or absent
      * → safe to unlink and rebind. */
     {
-        int probe = socket(AF_UNIX, SOCK_STREAM, 0);
+        long probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (probe >= 0) {
-            if (connect(probe, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-                close(probe);
+            if (connect((int)probe, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                close((int)probe);
                 close(sock);
-                errno = EADDRINUSE;
-                return -1;
+                return -EADDRINUSE;
             }
-            close(probe);
+            close((int)probe);
         }
         unlink(MUX_SOCKET_PATH);   /* stale or absent — remove if present */
     }
-    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perr("mux: bind " MUX_SOCKET_PATH); close(sock); return -1;
+    long r = bind(sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (r < 0) {
+        perr("mux: bind " MUX_SOCKET_PATH, (int)-r); close(sock); return (int)r;
     }
-    if (listen(sock, 1) < 0) {
-        perr("mux: listen"); close(sock); unlink(MUX_SOCKET_PATH); return -1;
+    r = listen(sock, 1);
+    if (r < 0) {
+        perr("mux: listen", (int)-r); close(sock); unlink(MUX_SOCKET_PATH); return (int)r;
     }
     return sock;
 }
@@ -460,49 +455,52 @@ int session_listen(void)
  */
 int session_rebind(void)
 {
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock < 0) { perr("mux: socket"); return -1; }
-    fcntl(sock, F_SETFD, FD_CLOEXEC);
+    /* close-on-exec: the programs of the windows must not inherit it */
+    long s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { perr("mux: socket", (int)-s); return (int)s; }
+    int sock = (int)s;
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    strlcpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path));
 
     unlink(MUX_SOCKET_PATH);
-    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perr("mux: bind " MUX_SOCKET_PATH); close(sock); return -1;
+    long r = bind(sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (r < 0) {
+        perr("mux: bind " MUX_SOCKET_PATH, (int)-r); close(sock); return (int)r;
     }
-    if (listen(sock, 1) < 0) {
-        perr("mux: listen"); close(sock); unlink(MUX_SOCKET_PATH); return -1;
+    r = listen(sock, 1);
+    if (r < 0) {
+        perr("mux: listen", (int)-r); close(sock); unlink(MUX_SOCKET_PATH); return (int)r;
     }
     return sock;
 }
 
 void session_detach(int sock, Window *wins[], int cur)
 {
-    pid_t pid = fork();
+    int pid = fork();
     if (pid < 0) {
-        perr("mux: fork");
-        _exit(1);
+        perr("mux: fork", -pid);
+        exit(1);
     }
 
     if (pid > 0) {
         /* Parent: terminal already restored by caller.
          * Close our copy of the socket — the child (daemon) keeps it. */
         close(sock);
-        _exit(0);
+        exit(0);
     }
 
     /* Child: become a headless daemon */
     setsid();
 
-    int devnull = open("/dev/null", O_RDWR);
+    long devnull = open("/dev/null", O_RDWR, 0);
     if (devnull >= 0) {
-        dup2(devnull, STDIN_FILENO);
-        dup2(devnull, STDOUT_FILENO);
-        dup2(devnull, STDERR_FILENO);
-        if (devnull > STDERR_FILENO) close(devnull);
+        dup2((int)devnull, STDIN_FILENO);
+        dup2((int)devnull, STDOUT_FILENO);
+        dup2((int)devnull, STDERR_FILENO);
+        if (devnull > STDERR_FILENO) close((int)devnull);
     }
 
     /* The socket was created without FD_CLOEXEC in the daemon — we need
@@ -519,26 +517,31 @@ int session_attach(Window *wins[], int *cur_out,
     if (new_session_sock_out) *new_session_sock_out = -1;
     if (obs_fd_out)           *obs_fd_out           = -1;
 
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock < 0) { perr("mux: socket"); return -1; }
+    /* close-on-exec: the programs of the windows must not inherit it */
+    long s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { perr("mux: socket", (int)-s); return (int)s; }
+    int sock = (int)s;
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    strlcpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path));
 
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perr("mux: connect"); close(sock); return -1;
+    long r = connect(sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (r < 0) {
+        perr("mux: connect", (int)-r); close(sock); return (int)r;
     }
 
     /* Query: find out if we're talking to a daemon or a live instance */
     uint8_t query = '?';
-    if (write_all(sock, &query, 1) < 0) {
-        perr("mux: write"); close(sock); return -1;
+    int e = write_all(sock, &query, 1);
+    if (e < 0) {
+        perr("mux: write", -e); close(sock); return e;
     }
     uint8_t resp = 0;
-    if (read_all(sock, &resp, 1) < 0) {
-        perr("mux: read"); close(sock); return -1;
+    e = read_all(sock, &resp, 1);
+    if (e < 0) {
+        perr("mux: read", -e); close(sock); return e;
     }
 
     if (resp == 'L') {
@@ -548,11 +551,13 @@ int session_attach(Window *wins[], int *cur_out,
          * We become the new live instance; old-live becomes observer.
          */
         uint8_t ttype = SESSION_TYPE_TAKEOVER;
-        if (write_all(sock, &ttype, 1) < 0) { close(sock); return -1; }
+        e = write_all(sock, &ttype, 1);
+        if (e < 0) { close(sock); return e; }
 
         /* Receive window state and PTY master fds */
-        if (recv_session(sock, wins, cur_out) < 0) {
-            perr("mux: recv_session"); close(sock); return -1;
+        e = recv_session(sock, wins, cur_out);
+        if (e < 0) {
+            perr("mux: recv_session", -e); close(sock); return e;
         }
 
         /* ACK */
@@ -561,15 +566,16 @@ int session_attach(Window *wins[], int *cur_out,
 
         /* Receive the session listening socket from old-live via SCM_RIGHTS */
         int new_session_sock = -1;
-        if (recv_fds(sock, &new_session_sock, 1) < 0) {
-            perr("mux: recv session socket"); close(sock); return -1;
+        e = recv_fds(sock, &new_session_sock, 1);
+        if (e < 0) {
+            perr("mux: recv session socket", -e); close(sock); return e;
         }
         fcntl(new_session_sock, F_SETFD, FD_CLOEXEC);
 
         /* Send our terminal size so old-live can enter observe at right dims */
-        int r, c;
-        obs_screen_size(&r, &c);
-        int16_t my_rows = (int16_t)r, my_cols = (int16_t)c;
+        int r2, c2;
+        obs_screen_size(&r2, &c2);
+        int16_t my_rows = (int16_t)r2, my_cols = (int16_t)c2;
         write_all(sock, &my_rows, 2);
         write_all(sock, &my_cols, 2);
 
@@ -580,15 +586,17 @@ int session_attach(Window *wins[], int *cur_out,
         return 0;
     }
 
-    if (resp != 'D') { errno = EPROTO; close(sock); return -1; }
+    if (resp != 'D') { close(sock); return -EPROTO; }
 
     uint8_t atype = SESSION_TYPE_ATTACH;
-    if (write_all(sock, &atype, 1) < 0) {
-        perr("mux: write"); close(sock); return -1;
+    e = write_all(sock, &atype, 1);
+    if (e < 0) {
+        perr("mux: write", -e); close(sock); return e;
     }
 
-    if (recv_session(sock, wins, cur_out) < 0) {
-        perr("mux: receive session"); close(sock); return -1;
+    e = recv_session(sock, wins, cur_out);
+    if (e < 0) {
+        perr("mux: receive session", -e); close(sock); return e;
     }
 
     /* ACK tells the daemon it can exit */
@@ -606,7 +614,7 @@ int session_observer_push(int obs_fd, const Screen *s,
                           Window *wins[], int cur_win)
 {
     /* Collect window metadata */
-    pid_t pids[MAX_WINDOWS]   = {0};
+    int   pids[MAX_WINDOWS]   = {0};
     bool  exists[MAX_WINDOWS] = {false};
     bool  alive[MAX_WINDOWS]  = {false};
     ObsHeader h;
@@ -633,11 +641,11 @@ int session_observer_push(int obs_fd, const Screen *s,
      * reader of this format skips that many bytes after the cells). */
     h.status_len = 0;
 
-    if (write_all(obs_fd, &h, sizeof(h)) < 0) return -1;
+    TRY(write_all(obs_fd, &h, sizeof(h)));
 
     size_t row_bytes = (size_t)s->cols * sizeof(Cell);
     for (int r = 0; r < s->rows; r++)
-        if (write_all(obs_fd, vt_row(s, r, 0), row_bytes) < 0) return -1;
+        TRY(write_all(obs_fd, vt_row(s, r, 0), row_bytes));
 
     return 0;
 }
@@ -647,8 +655,8 @@ int session_observer_init(int obs_fd, const Screen *s, int rows, int cols,
 {
     /* Send the session's own terminal dimensions first */
     int16_t sr = (int16_t)rows, sc = (int16_t)cols;
-    if (write_all(obs_fd, &sr, 2) < 0) return -1;
-    if (write_all(obs_fd, &sc, 2) < 0) return -1;
+    TRY(write_all(obs_fd, &sr, 2));
+    TRY(write_all(obs_fd, &sc, 2));
     return session_observer_push(obs_fd, s, wins, cur_win);
 }
 
@@ -677,13 +685,13 @@ int session_observer_init(int obs_fd, const Screen *s, int rows, int cols,
  * how a frame's status bar is shown. */
 
 #ifndef X11_BACKEND
-static volatile sig_atomic_t obs_winch_flag = 0;
+static volatile int obs_winch_flag = 0;
 static void obs_on_winch(int sig) { (void)sig; obs_winch_flag = 1; }
 #endif
 
 typedef struct {
 #ifndef X11_BACKEND
-    struct termios saved;
+    struct ktermios saved;
     struct sigaction old_winch;
 #else
     char unused;
@@ -694,16 +702,14 @@ static void obs_term_enter(ObsTerm *t)
 {
 #ifndef X11_BACKEND
     (void)write(STDOUT_FILENO, "\033[?1049h", 8);
-    struct termios raw;
-    tcgetattr(STDIN_FILENO, &t->saved);
+    struct ktermios raw;
+    ioctl(STDIN_FILENO, TCGETS, &t->saved);
     raw = t->saved;
-    cfmakeraw(&raw);
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
+    termios_raw(&raw);
+    ioctl(STDIN_FILENO, TCSETSF, &raw);
 
     obs_winch_flag = 0;
-    struct sigaction sa = {0};
-    sa.sa_handler = obs_on_winch;
-    sigaction(SIGWINCH, &sa, &t->old_winch);
+    sigaction_save(SIGWINCH, obs_on_winch, 0, &t->old_winch);
 #else
     (void)t;
 #endif
@@ -712,8 +718,8 @@ static void obs_term_enter(ObsTerm *t)
 static void obs_term_leave(ObsTerm *t)
 {
 #ifndef X11_BACKEND
-    sigaction(SIGWINCH, &t->old_winch, NULL);
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &t->saved);
+    rt_sigaction(SIGWINCH, &t->old_winch, 0, 8);
+    ioctl(STDIN_FILENO, TCSETSF, &t->saved);
     (void)write(STDOUT_FILENO, "\033[?25h\033[?1049l", 14);
 #else
     (void)t;
@@ -743,7 +749,7 @@ static int obs_read_keys(uint8_t *buf, int cap, int *relayout)
     return x11_backend_read_input(buf, cap);
 #else
     (void)relayout;
-    ssize_t n = read(STDIN_FILENO, buf, (size_t)cap);
+    long n = read(STDIN_FILENO, buf, (size_t)cap);
     return n <= 0 ? -1 : (int)n;
 #endif
 }
@@ -763,6 +769,16 @@ static void obs_pointer_sink(const uint8_t *b, size_t n, void *ctx)
 }
 #endif
 
+#ifndef X11_BACKEND
+/* The time in seconds (the status key is rebuilt when a second has passed). */
+static int64_t now_sec(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec;
+}
+#endif
+
 /* What the status bar on an observer's terminal was last built from.  Its
  * labels are read from /proc, so it is built again only when the window
  * table changes or a second has passed, not on every frame. */
@@ -770,7 +786,7 @@ typedef struct {
     uint16_t exists, alive, bell;
     uint8_t  cur;
     int32_t  pids[10];
-    time_t   at;
+    int64_t  at;
 } ObsStatusKey;
 
 /* Same window table and pids?  Compared field by field: the struct has
@@ -797,13 +813,13 @@ static void obs_draw(RenderState *rs, Screen *scr, Cell **local,
     scr->cur_col     = h->cur_col < scr->cols ? h->cur_col : scr->cols - 1;
     scr->cur_visible = h->cur_visible;
 
-    pid_t pids[MAX_WINDOWS] = {0};
+    int   pids[MAX_WINDOWS] = {0};
     bool  exists[MAX_WINDOWS] = {false}, alive[MAX_WINDOWS] = {false}, marked[MAX_WINDOWS] = {false};
     for (int i = 0; i < MAX_WINDOWS && i < 10; i++) {
         exists[i] = (h->win_exists_mask >> i) & 1;
         alive[i]  = (h->win_alive_mask  >> i) & 1;
         marked[i] = (h->win_bell_mask   >> i) & 1;
-        pids[i]   = (pid_t)h->win_pids[i];
+        pids[i]   = (int)h->win_pids[i];
     }
 #ifdef X11_BACKEND
     (void)key;
@@ -812,7 +828,7 @@ static void obs_draw(RenderState *rs, Screen *scr, Cell **local,
 #else
     (void)our_rows; (void)our_cols;
     ObsStatusKey now = { h->win_exists_mask, h->win_alive_mask, h->win_bell_mask,
-                         h->cur_win, {0}, time(NULL) };
+                         h->cur_win, {0}, now_sec() };
     for (int i = 0; i < 10; i++) now.pids[i] = h->win_pids[i];
     if (rs->status_row < 0 || now.at != key->at || !obs_key_same(&now, key)) {
         Cell *row = render_status_row(rs, scr->rows);
@@ -838,10 +854,10 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
     render_init(&rs, our_rows, our_cols);
 
     ObsTerm term;
-    Cell **local = calloc((size_t)ses_rows, sizeof(Cell *));
-    Cell  *data  = calloc((size_t)ses_rows * ses_cols, sizeof(Cell));
+    Cell **local = heap_calloc((size_t)ses_rows, sizeof(Cell *));
+    Cell  *data  = heap_calloc((size_t)ses_rows * ses_cols, sizeof(Cell));
     if (!local || !data) {
-        free(local); free(data);
+        heap_free(local); heap_free(data);
         render_free(&rs);
         return -1;
     }
@@ -887,25 +903,19 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
         }
 
         int infd = obs_input_fd();
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(sock, &rfds);
-        FD_SET(infd, &rfds);
-        int maxfd = sock > infd ? sock : infd;
-
-        struct timeval tv, *tvp = NULL;
-        if (esc_rem >= 0) {
-            tv.tv_sec  = esc_rem / 1000;
-            tv.tv_usec = (esc_rem % 1000) * 1000;
-            tvp = &tv;
-        }
-        if (select(maxfd + 1, &rfds, NULL, NULL, tvp) < 0) {
-            if (errno == EINTR) continue;
+        struct pollfd pf[2] = { { .fd = sock, .events = POLLIN },
+                                { .fd = infd, .events = POLLIN } };
+        long pr = poll(pf, 2, esc_rem >= 0 ? (int)esc_rem : -1);
+        if (pr < 0) {
+            if (pr == -EINTR) continue;
             break;
         }
+        /* readable: as select() had it, a hang-up or an error counts too */
+        int sock_ready = pf[0].revents & (POLLIN | POLLHUP | POLLERR);
+        int in_ready   = pf[1].revents & (POLLIN | POLLHUP | POLLERR);
 
         /* ESC timeout */
-        if (esc_rem >= 0 && !FD_ISSET(infd, &rfds)) {
+        if (esc_rem >= 0 && !in_ready) {
             InputEvent ev = input_flush_esc();
             if (ev.cmd == CMD_PASS_BYTE) {
                 uint8_t pkt[3] = { 'K', 1, (uint8_t)ev.byte };
@@ -915,7 +925,7 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
         }
 
         /* Keyboard input: run through mux FSM, send typed packets upstream */
-        if (FD_ISSET(infd, &rfds)) {
+        if (in_ready) {
             uint8_t keybuf[256];
             int n = obs_read_keys(keybuf, sizeof(keybuf), &relayout);
             if (n < 0) break;
@@ -967,7 +977,7 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
 #endif
 
         /* Incoming frame */
-        if (FD_ISSET(sock, &rfds)) {
+        if (sock_ready) {
             if (read_all(sock, &last_h, sizeof(last_h)) < 0 || last_h.rows == 0) break;
             if (last_h.rows == -1) {
                 /* Takeover sentinel: main session is becoming a daemon.
@@ -979,14 +989,14 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
 
             /* Session resized: reallocate and re-init */
             if (h.rows != ses_rows || h.cols != ses_cols) {
-                free(local); free(data);
+                heap_free(local); heap_free(data);
                 ses_rows  = (int)h.rows;
                 ses_cols  = (int)h.cols;
                 view_rows = (ses_rows < our_rows - 1 ? ses_rows : our_rows - 1);
                 view_cols = (ses_cols < our_cols      ? ses_cols : our_cols);
-                local = calloc((size_t)ses_rows, sizeof(Cell *));
-                data  = calloc((size_t)ses_rows * ses_cols, sizeof(Cell));
-                if (!local || !data) { free(local); free(data); local = NULL; data = NULL; goto done; }
+                local = heap_calloc((size_t)ses_rows, sizeof(Cell *));
+                data  = heap_calloc((size_t)ses_rows * ses_cols, sizeof(Cell));
+                if (!local || !data) { heap_free(local); heap_free(data); local = NULL; data = NULL; goto done; }
                 for (int r = 0; r < ses_rows; r++)
                     local[r] = data + r * ses_cols;
                 scr.rows = view_rows;
@@ -1026,8 +1036,8 @@ done:
     xscr_pointer_release();      /* `sock` is about to go out of scope */
 #endif
     obs_term_leave(&term);
-    free(local);
-    free(data);
+    heap_free(local);
+    heap_free(data);
     render_free(&rs);
     return ret;
 }
@@ -1035,20 +1045,24 @@ done:
 
 int session_observe(void)
 {
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock < 0) { perr("mux: socket"); return -1; }
+    /* close-on-exec: the programs of the windows must not inherit it */
+    long s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { perr("mux: socket", (int)-s); return (int)s; }
+    int sock = (int)s;
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    strlcpy(addr.sun_path, MUX_SOCKET_PATH, sizeof(addr.sun_path));
 
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perr("mux: connect"); close(sock); return -1;
+    long r = connect(sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (r < 0) {
+        perr("mux: connect", (int)-r); close(sock); return (int)r;
     }
 
     uint8_t q = '?';
-    if (write_all(sock, &q, 1) < 0) { perr("mux: write"); close(sock); return -1; }
+    int e = write_all(sock, &q, 1);
+    if (e < 0) { perr("mux: write", -e); close(sock); return e; }
     uint8_t qr = 0;
     if (read_all(sock, &qr, 1) < 0 || qr != 'L') {
         warn("mux observe: not a live session\n"); close(sock); return -1;
@@ -1078,15 +1092,16 @@ int session_do_takeover(int conn, int session_sock,
                         Window *wins[], int cur,
                         int *obs_fd_out, int *rows_out, int *cols_out)
 {
-    if (send_session(conn, wins, cur) < 0) return -1;
+    TRY(send_session(conn, wins, cur));
 
     uint8_t ack = 0;
     read_all(conn, &ack, 1);
 
-    if (send_fds(conn, &session_sock, 1) < 0) return -1;
+    TRY(send_fds(conn, &session_sock, 1));
 
     int16_t nr = 0, nc = 0;
-    if (read_all(conn, &nr, 2) < 0 || read_all(conn, &nc, 2) < 0) return -1;
+    TRY(read_all(conn, &nr, 2));
+    TRY(read_all(conn, &nc, 2));
 
     *obs_fd_out = conn;
     *rows_out   = (int)nr;
