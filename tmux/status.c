@@ -4,6 +4,7 @@
 #include "fmt.h"
 
 #include "../_sys/_.h"
+#include "../_lib/tz.h"
 
 #ifdef X11_BACKEND
 #include "x11_backend.h"
@@ -51,14 +52,18 @@ void status_layout(StatusEmit emit, void *ctx, int cols, int active,
         hostname[strcspn(hostname, ".")] = '\0';
     }
 
-    /* ---- clock: HH:MM only, UTC ----
-     * The zone is not known here.  The day is 128 * 675 seconds, so the seconds
-     * into it come from 32-bit divisions: no 64-bit divide, which the ARM and
-     * i386 builds do not link (no libgcc). */
+    /* ---- clock: HH:MM only, local time per /etc/localtime ----
+     * The offset is read (_lib/tz.h) when the time reaches the next change of it.
+     * The day is 128 * 675 seconds, so the seconds into it come from 32-bit
+     * divisions: no 64-bit divide, which the ARM and i386 builds do not link
+     * (no libgcc). */
+    static int32_t  tz_off;
+    static uint32_t tz_next;                  /* 0: not read yet */
     struct timespec now;
     char clock_str[6];
     clock_gettime(CLOCK_REALTIME, &now);
-    long utc = now.tv_sec;
+    if ((uint64_t)now.tv_sec >= tz_next) tz_update(now.tv_sec, &tz_off, &tz_next);
+    long utc = now.tv_sec + tz_off;
     int  sod = (int)(utc - ((utc >> 7) / 675) * 86400);       /* 0..86399 */
     clock_str[0] = (char)('0' + sod / 36000);
     clock_str[1] = (char)('0' + sod / 3600 % 10);
