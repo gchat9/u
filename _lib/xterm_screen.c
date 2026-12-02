@@ -340,7 +340,7 @@ static void sel_calc(const Screen *s)
 
 /* The selected text (sel_lo..sel_hi) from s: in reading order, or by rows
  * of the rectangle; trailing blanks of each line dropped, a newline between
- * lines unless the line wrapped.  malloc'd, *len bytes (not terminated);
+ * lines unless the line wrapped.  from the heap (heap_alloc), *len bytes (not terminated);
  * NULL if there is nothing. */
 static char *sel_extract(const Screen *s, size_t *len)
 {

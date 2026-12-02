@@ -5,7 +5,7 @@ XTMUX = os.environ.get("XTMUX_BIN", os.path.join(_root, "xtmux", "xtmux")); TMUX
 ESC = b"\x1b"
 def sgr(cb, c, r, final="M"): return ESC + b"[<%d;%d;%d%s" % (cb, c + 1, r + 1, final.encode())
 def classic(cb, c, r): return ESC + b"[M" + bytes([cb + 32, c + 33, r + 33])
-def boot(res="1000x780x24"):
+def boot(res="1000x650x24"):
     reset(); os.environ["XRES"] = res
     xv = start_xvfb(); xt = start_xtmux(XTMUX); time.sleep(2); return xv, xt
 def done(xv, xt): 
@@ -14,7 +14,7 @@ tests = sys.argv[1:] or ["enc","drag","mods","toggle","edges","windows","handoff
 
 if "enc" in tests:
     print("## encodings")
-    xv, xt = boot("1920x840x24")
+    xv, xt = boot("1920x650x24")
     check("no mode requested: pointer events are not delivered", (click(5,3), log())[1] == b"")
     start_logger(None, ["1000"]);            click(5,3)
     check("1000 classic: left press+release", log() == classic(0,5,3) + classic(3,5,3), log().hex(" "))
@@ -33,8 +33,8 @@ if "enc" in tests:
     check("1006 SGR: right release keeps its button", log() == sgr(2,7,10) + sgr(2,7,10,"m"), log())
     clear(); click(5,3,4)
     check("1006 SGR: wheel", log() == sgr(64,5,3), log())
-    clear(); click(140,30)
-    check("1006 SGR: large coordinates", log() == sgr(0,140,30) + sgr(0,140,30,"m"), log())
+    clear(); click(140,20)
+    check("1006 SGR: large coordinates", log() == sgr(0,140,20) + sgr(0,140,20,"m"), log())
     stop_logger()
     extra = os.environ.get("MOUSE_EXTRA") == "1"   # build has MOUSE_UTF8_URXVT_ENCODINGS
     start_logger(None, ["1000", "1015"]);    click(5,3)
@@ -118,7 +118,7 @@ if "edges" in tests:
     xdo("key", "Escape"); time.sleep(.6); click(5,3)
     check("viewer closed: forwarded again", log() == sgr(0,5,3) + sgr(0,5,3,"m"), log())
     stop_logger(); done(xv, xt)
-    xv, xt = boot("4000x840x24")
+    xv, xt = boot("4000x650x24")
     start_logger(None, ["1000"])
     click(250, 3); click(10, 3)
     check("classic encoding drops positions it cannot represent (col 250), still sends col 10", log() == classic(0,10,3) + classic(3,10,3), log().hex(" "))

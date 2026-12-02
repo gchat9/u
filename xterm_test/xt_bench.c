@@ -35,4 +35,5 @@ __attribute__((noreturn)) static void main(int argc, char **argv)
         xterm_render();
     }
     exit(0);
+    __builtin_unreachable();         /* exit() is not declared noreturn in _arch/ */
 }

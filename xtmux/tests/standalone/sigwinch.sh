@@ -1,8 +1,8 @@
 #!/bin/bash
 # usage: xtmux_sigwinch_test.sh XTMUX_BINARY  (needs Xvfb, xdotool)
 # Freezes the X server so xtmux blocks in write(), then sends SIGWINCH. Run it against an xtmux whose
-# SIGWINCH handler lacks SA_RESTART (dietlibc builds) to see "xwrite failed" without patch 0006.
-setsid Xvfb :2 -screen 0 1000x780x24 -nolisten tcp >/dev/null 2>&1 </dev/null &
+# SIGWINCH handler lacks SA_RESTART to see "xwrite failed" (xterm.c retries on EINTR, so it must not).
+setsid Xvfb :2 -screen 0 1000x650x24 -nolisten tcp >/dev/null 2>&1 </dev/null &
 sleep 1; export DISPLAY=:2
 XV=$(pgrep -x Xvfb | head -1)
 setsid bash -c "sleep 120 | $1 2>/tmp/xtmux.err" >/dev/null 2>&1 </dev/null &

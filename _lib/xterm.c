@@ -1,7 +1,7 @@
 /*
  * xterm.c — render-only X11 terminal surface
  *
- *   - Pure libc, zero X11 libraries
+ *   - No C library (raw syscalls, see _sys/), zero X11 libraries
  *   - Raw X11 wire protocol over Unix socket
  *   - BFN4 bitmap font, one file per size: the glyphs and the colour emoji,
  *     with the codepoint of each in the file (produced by _font/)

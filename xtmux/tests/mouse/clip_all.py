@@ -17,7 +17,7 @@ def rclick(c=20, r=8, mod=None):
     if mod: xdo("keydown", mod); time.sleep(.1)
     click(c, r, 3)
     if mod: xdo("keyup", mod); time.sleep(.1)
-def boot(res="1000x780x24"):
+def boot(res="1000x650x24"):
     reset(); sh("pkill -9 xclip"); os.environ["XRES"] = res
     xv = start_xvfb(); xt = start_xtmux(XTMUX); time.sleep(2); return xv, xt
 def done(xv, xt, *more):

@@ -62,9 +62,9 @@ time.sleep(1)
 hk = subprocess.run(["ssh-keygen", "-y", "-f", os.path.join(T, "hostkey")], capture_output=True, text=True).stdout.split()
 open(os.path.join(T, "known_hosts"), "w").write("127.0.0.1 %s %s\n" % (hk[0], hk[1]))   # for the tests that are not about this
 
-# A 1000x780 screen: 780/26 = 30 lines, so the start size is the base size, 2 (13x26 cells),
+# A 1000x650 screen: 650/26 = 25 lines, so the start size is the base size, 2 (13x26 cells),
 # which the size checks below count from.
-os.environ["XRES"] = "1000x780x24"
+os.environ["XRES"] = "1000x650x24"
 xv = start_xvfb()
 try:
     print("## a session in a window")

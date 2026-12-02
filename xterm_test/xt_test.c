@@ -44,4 +44,5 @@ __attribute__((noreturn)) static void main(int argc, char **argv)
     for (int f = 0; f <= n; f++) { fill(f); xterm_render(); }
     xterm_wait(1500);
     exit(0);
+    __builtin_unreachable();         /* exit() is not declared noreturn in _arch/ */
 }

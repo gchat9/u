@@ -39,9 +39,9 @@ def mclick(c, r, n):
     for _ in range(n): xdo("click", "1"); time.sleep(.05)
     time.sleep(.3)
 
-# A 1000x780 screen: 780/26 = 30 lines, so the start size is the base size, 2 (13x26
+# A 1000x650 screen: 650/26 = 25 lines, so the start size is the base size, 2 (13x26
 # cells), which the size tests below count from.
-os.environ["XRES"] = "1000x780x24"
+os.environ["XRES"] = "1000x650x24"
 xv = start_xvfb()
 try:
     print("## a program with no terminal behind it")
@@ -132,11 +132,11 @@ try:
     check("five Ctrl+=: back to size 7: 34 x 123 cells", last() == "size 34x123", log())
     p.kill(); p.wait()
 
-    # The start size: the grid nearest 30 lines on the screen (XTERM_START_LINES).
-    print("## the start size: the grid nearest 30 lines on the screen")
-    for screen, want in [("640x480", "size 26x71"), ("800x600", "size 27x72"),
-                         ("1024x768", "size 29x78"), ("1920x1080", "size 29x106"),
-                         ("2560x1440", "size 27x98"), ("3840x2160", "size 34x123")]:
+    # The start size: the grid nearest 25 lines on the screen (XTERM_START_LINES).
+    print("## the start size: the grid nearest 25 lines on the screen")
+    for screen, want in [("640x480", "size 26x71"), ("800x600", "size 23x61"),
+                         ("1024x768", "size 24x68"), ("1920x1080", "size 24x87"),
+                         ("2560x1440", "size 23x82"), ("3840x2160", "size 34x123")]:
         xv.kill(); xv.wait()
         os.environ["XRES"] = screen + "x24"
         xv = start_xvfb()
