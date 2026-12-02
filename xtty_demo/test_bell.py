@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 # Tests xtty's BEL under an X server:  python3 xtty_demo/test_bell.py
-# Builds bell.c (against ../_lib, as xtmux does) and checks the window's WM_HINTS:
+# Builds bell.c (freestanding against ../_lib, as xtmux is) and checks the window's WM_HINTS:
 # a BEL marks the window urgent only while it lacks focus, and gaining focus clears
 # the mark.  Needs DISPLAY (an X server), xdotool, and xprop/xwininfo (x11-utils).
 import os, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIB = os.path.join(HERE, "..", "_lib")
-exe = os.path.join(tempfile.mkdtemp(prefix="xtty-bell-"), "bell")
-subprocess.run(["gcc", "-O2", "-D_GNU_SOURCE", "-DX11_BACKEND", "-DXTERM_LIB_ONLY", "-I" + LIB,
-                "-I" + os.path.join(LIB, "..", "_font"), "-o", exe, os.path.join(HERE, "bell.c"),
-                os.path.join(LIB, "xtty.c"), os.path.join(LIB, "xterm_screen.c"),
-                os.path.join(LIB, "xterm.c"), os.path.join(LIB, "vt.c")], check=True)
+subprocess.run(["make", "-s", "-C", HERE, "TARGET=bell", "MAIN=bell.c"], check=True)
+exe = os.path.join(HERE, "bell")
 def sh(*a): return subprocess.run(list(a), capture_output=True, text=True).stdout
 def wm_hints(w): return sh("xprop", "-id", w, "WM_HINTS")
 def urgent(w): return "urgency hint bit is set" in wm_hints(w)

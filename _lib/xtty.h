@@ -15,8 +15,10 @@
  *       if (xtty_resized()) { xtty_size(&rows, &cols); ... lay out again }
  *   }
  *
- * Needs libc (vt.c allocates).  Build: xtty.c, xterm_screen.c, xterm.c, vt.c
- * with -DX11_BACKEND -DXTERM_LIB_ONLY, as xtmux does; see ../xtty_demo.
+ * No C library is needed (see _sys/_.h for what takes its place).  Build:
+ * xtty.c, xterm_screen.c, xterm.c, vt.c and heap.c (vt.c allocates) with
+ * -DHEAP_EXTERN -DX11_BACKEND, and -DXTERM_LIB_ONLY for xterm.c, as xtmux does;
+ * the program provides getenv() for xterm.c ($DISPLAY).  See ../xtty_demo.
  */
 #include <stddef.h>
 #include <stdint.h>
