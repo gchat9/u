@@ -1,7 +1,5 @@
-#ifndef X11_BACKEND
-/* The entry point is _start (see _sys/_.h): this build has no C library. */
+/* The entry point is _start (see _sys/_.h): both builds have no C library. */
 #define EXPORT__START 1
-#endif
 #define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
 #include "../_sys/_.h"
 #include "../_lib/heap.h"
@@ -1651,7 +1649,6 @@ static int tmux_main(int argc, char *argv[])
     return 0;
 }
 
-#ifdef EXPORT__START
 /* noinline: _start is naked and calls main(); inlined there, main's locals
  * would be placed over argv and envp (see _arch/x86_64.h). */
 __attribute__((noreturn, noinline)) static void main(int argc, char **argv)
@@ -1659,9 +1656,3 @@ __attribute__((noreturn, noinline)) static void main(int argc, char **argv)
     exit(tmux_main(argc, argv));
     __builtin_unreachable();         /* exit() is not declared noreturn in _arch/ */
 }
-#else
-int main(int argc, char *argv[])        /* xtmux: the C library's crt calls it */
-{
-    return tmux_main(argc, argv);
-}
-#endif

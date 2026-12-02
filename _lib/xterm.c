@@ -23,9 +23,9 @@
 #include "xterm.h"
 #include "xterm_conf.h"
 
-/* Ugly workaround for xtmux that uses both dietlibc and _sys/ buildsystem */
+/* xtmux and xmssh: the program provides getenv(), there is no C library */
 #ifdef X11_BACKEND
-extern char *getenv(const char *name);
+extern const char *getenv(const char *name);
 #endif
 
 #define AF_UNIX 1

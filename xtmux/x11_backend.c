@@ -1,12 +1,17 @@
+#define EXPORT_IMPLEMENTATIONS 1     /* the helpers of _lib/, see _sys/_.h */
+#include "../_sys/_.h"
+#include "../_lib/heap.h"
+#include "../_lib/env.h"
+
 #include "x11_backend.h"
 #include "../tmux/status.h"
 
 #include "../_lib/xterm.h"
 #include "../_lib/width.h"
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+/* xterm.c reads $DISPLAY with getenv(), which there is no C library to provide:
+ * it is the environment main() was given (tmux_envp, see status.h). */
+const char *getenv(const char *name) { return env_get(tmux_envp, name); }
 
 int x11_backend_init(void)
 {
@@ -109,13 +114,13 @@ static void tv_fit(void)
 {
     int rows = xterm_rows(), cols = xterm_columns();
     if (tv.g.row && tv.rows == rows && tv.cols == cols) return;
-    free(tv.g.row); free(tv_store); free(tv.row_flags);
+    heap_free(tv.g.row); heap_free(tv_store); heap_free(tv.row_flags);
     tv.g.row = NULL; tv_store = NULL; tv.row_flags = NULL; tv.rows = tv.cols = 0;
-    tv.g.row     = malloc(sizeof(void *) * (size_t)rows);
-    tv_store     = malloc(sizeof *tv_store * (size_t)rows * (size_t)cols);
-    tv.row_flags = malloc((size_t)rows);
+    tv.g.row     = heap_alloc(sizeof(void *) * (size_t)rows);
+    tv_store     = heap_alloc(sizeof *tv_store * (size_t)rows * (size_t)cols);
+    tv.row_flags = heap_alloc((size_t)rows);
     if (!tv.g.row || !tv_store || !tv.row_flags) {
-        free(tv.g.row); free(tv_store); free(tv.row_flags);
+        heap_free(tv.g.row); heap_free(tv_store); heap_free(tv.row_flags);
         tv.g.row = NULL; tv_store = NULL; tv.row_flags = NULL;
         return;
     }

@@ -6,7 +6,7 @@
  * pending-wrap included.  A few fixed scenarios are checked first.
  *
  * Build and run from the repository root:
- *   diet gcc -I_lib -I_font -I_sys -o vt_check xtmux/tests/vt_check.c _lib/vt.c
+ *   gcc -I_lib -I_font -I_sys -o vt_check xtmux/tests/vt_check.c _lib/vt.c
  *   ./vt_check [seeds]
  */
 #include <stdio.h>
