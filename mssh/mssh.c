@@ -414,7 +414,9 @@ static ssize_t read_retry(int fd, void *buf, size_t n) {
  *     string  comment
  *     byte[]  padding           1,2,3,... up to block boundary
  */
-static void load_ed25519_key(const char *path,
+/* noinline: its buffer is on its own frame, which the handshake that follows
+ * reuses, instead of being part of main()'s for the whole session. */
+__attribute__((noinline)) static void load_ed25519_key(const char *path,
                               uint8_t sk[crypto_sign_SECRETKEYBYTES],
                               uint8_t pk[crypto_sign_PUBLICKEYBYTES])
 {
@@ -427,9 +429,10 @@ static void load_ed25519_key(const char *path,
 
     /* The file is a few hundred bytes: read it whole, into a buffer that is
      * wiped below and is the only copy there is (nothing is buffered in the
-     * library).  What can be decoded into raw[] fits: 8192 bytes are 10924
-     * characters of base64, and the newlines and the two markers make it 11.2 K. */
-    char buf[16384]; size_t len = 0;
+     * library).  4 KiB is room for a comment of kilobytes; the buffer is also
+     * what the key is decoded into, and what the stack has touched stays in
+     * memory for the whole session, so it is no larger than that. */
+    char buf[4096]; size_t len = 0;
     for (;;) {
         ssize_t r = read_retry(fd, buf + len, sizeof buf - len);
         if (r < 0) die(path, ": ", errstr((int)-r));
@@ -456,9 +459,10 @@ static void load_ed25519_key(const char *path,
         p = e + 1;
     }
 
-    uint8_t raw[8192];
-    ssize_t rawlen = b64dec(buf, n, raw, sizeof raw);
-    sodium_memzero(buf, sizeof buf);
+    /* Decoded in place: a byte of output is never written before the
+     * characters it comes from have been read. */
+    uint8_t *raw = (uint8_t *)buf;
+    ssize_t rawlen = b64dec(buf, n, raw, sizeof buf);
     if (rawlen < 15) die("key too short, too long or bad base64");
     if (memcmp(raw, "openssh-key-v1", 14) != 0 || raw[14] != 0)
         die("bad openssh-key-v1 magic");
@@ -493,7 +497,7 @@ static void load_ed25519_key(const char *path,
     if (slen != 64) die("unexpected ed25519 privkey length");
     memcpy(sk, privkey, 64);
     memcpy(pk, privkey + 32, 32);
-    sodium_memzero(raw, sizeof raw);          /* the decoded file: seed, comment, ... */
+    sodium_memzero(buf, sizeof buf);          /* the decoded file: seed, comment, ... */
 }
 
 /* ════════════════════════════ TCP connect ════════════════════════════════ */
@@ -1023,7 +1027,7 @@ static int kh_line(char *line, const char *host, const uint8_t *pubkey /* 32 byt
 }
 
 /* Returns 1 if found and matches, 0 if not found, -1 if found but mismatch */
-static int kh_check(const char *host, const uint8_t *pubkey /* 32 bytes */) {
+__attribute__((noinline)) static int kh_check(const char *host, const uint8_t *pubkey /* 32 bytes */) {
     char pbuf[PATH_BUF];
     const char *path = known_hosts_path(pbuf);
     int fd = open(path, O_RDONLY, 0);
@@ -1037,10 +1041,11 @@ static int kh_check(const char *host, const uint8_t *pubkey /* 32 bytes */) {
     }
 
     /* The file has a line for every host there has been, so it is not read
-     * whole: pieces of 4 KiB, cut into lines here.  What is left of a piece
+     * whole: pieces of 1 KiB, cut into lines here.  What is left of a piece
      * after its last line end goes to the front for the next; a line that
-     * does not fit is skipped to its end (skip), as no entry is that long. */
-    char buf[4096]; size_t have = 0; int skip = 0, v = 0;
+     * does not fit is skipped to its end (skip), as no entry of a key that is
+     * used here is that long (a host name, a type and 68 characters of key). */
+    char buf[1024]; size_t have = 0; int skip = 0, v = 0;
     for (;;) {
         ssize_t r = read_retry(fd, buf + have, sizeof buf - 1 - have);
         if (r < 0) die("known_hosts: cannot read: ", errstr((int)-r));
@@ -1932,7 +1937,8 @@ __attribute__((noreturn)) static void main(int argc, char **argv) {
     if (!valid_port(port)) die("mssh: invalid port: ", port);
 
     /* Build command string (remaining argv joined with spaces) */
-    char command[4096] = {0};
+    char command[4096];                   /* not cleared: a shell session writes only the first byte */
+    command[0] = '\0';
     size_t cl = 0;
     for (int i = optind; i < argc; i++) {
         size_t al = strlen(argv[i]), sep = i > optind;
