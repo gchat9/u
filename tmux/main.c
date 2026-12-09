@@ -73,6 +73,48 @@ static long ms_to_next_minute(void)
     return secs_left * 1000L + 100L;
 }
 
+#if SLOW_OUTPUT
+/*
+ * Slow output mode (see config.h).  The programs' output is parsed as it
+ * comes; only the update of the parent terminal waits.  Deadlines are
+ * CLOCK_MONOTONIC milliseconds (wrapping: compare by subtraction), taken
+ * from g_now, which the main loop refreshes after every wait.  (Not
+ * counted down from ppoll()'s leftover as the other timers are: a program
+ * that never stops writing wakes it up over and over, and each wakeup
+ * would then count as at least a millisecond.)
+ */
+static unsigned long g_now;
+static unsigned long g_active_until;    /* the user was at the keys until */
+static unsigned long g_batch_due;       /* when the held update goes out */
+static bool          g_batch_on;        /* an update is held */
+static bool          g_bell_held;       /* ... and a bell with it */
+
+static void clock_update(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_now = (unsigned long)ts.tv_sec * 1000UL + (unsigned long)ts.tv_nsec / 1000000UL;
+}
+
+/* A key, or a resize: output is not held for a while. */
+static void user_active(void) { g_active_until = g_now + INTERACTIVE_MS; }
+
+/* Is the user away from the keys, so that output may wait? */
+static bool slow_idle(void) { return (long)(g_now - g_active_until) >= 0; }
+
+/* Should the output that just came wait?  If so, it goes out when the batch
+ * timer (started by the first thing that waits) runs out: slow_flush(). */
+static bool slow_hold(void)
+{
+    if (!slow_idle()) return false;
+    if (!g_batch_on) { g_batch_on = true; g_batch_due = g_now + BATCH_MS; }
+    return true;
+}
+#else
+#define slow_hold()    false
+#define user_active()  ((void)0)
+#endif
+
 /* ================================================================== */
 /* Terminal geometry                                                    */
 /* ================================================================== */
@@ -156,6 +198,9 @@ static void redraw_status(void)
     Window *w = g_wins[g_cur];
     if (!w) return;
     set_status();
+#if SLOW_OUTPUT
+    if (g_batch_on && slow_idle()) return;   /* the held update takes the status row along */
+#endif
     render_screen(&g_rs, &w->vt.scr);
 #endif
 }
@@ -651,6 +696,46 @@ static void switch_to(int idx)
 /* PTY drain                                                            */
 /* ================================================================== */
 
+/* Bring the terminal (and the observer) up to date with the displayed
+ * window, after its program wrote.  (The status bar is not redrawn here:
+ * only on window switches, child death, and the minute clock tick.) */
+static void show_screen(void)
+{
+    Window *w = g_wins[g_cur];
+    if (!w || g_scrollback_mode) return;
+#ifdef X11_BACKEND
+    (void)xscr_selection_drop();   /* (the render below repaints) */
+#endif
+    render_screen(&g_rs, &w->vt.scr);
+    observer_push();
+}
+
+/* The displayed window's program wrote something: show it, or in slow
+ * output mode leave it to slow_flush(). */
+static void screen_changed(void)
+{
+    if (!slow_hold()) show_screen();
+}
+
+static void ring_bell(void)
+{
+#ifdef X11_BACKEND
+    x11_backend_bell();
+#else
+    (void)write(STDOUT_FILENO, "\a", 1);
+#endif
+}
+
+#if SLOW_OUTPUT
+/* The batch timer ran out: everything held goes out in one update. */
+static void slow_flush(void)
+{
+    g_batch_on = false;
+    if (g_bell_held) { g_bell_held = false; ring_bell(); }
+    show_screen();
+}
+#endif
+
 static bool drain_pty(Window *w)
 {
     uint8_t buf[4096];
@@ -674,11 +759,10 @@ static bool drain_pty(Window *w)
     if (w->vt.bell) {
         w->vt.bell = false;
         if (w != g_wins[g_cur]) { w->bell = true; redraw_status(); }
-#ifdef X11_BACKEND
-        x11_backend_bell();
-#else
-        (void)write(STDOUT_FILENO, "\a", 1);
+#if SLOW_OUTPUT
+        if (slow_hold()) g_bell_held = true; else
 #endif
+        ring_bell();
     }
 
     return got_data;
@@ -755,6 +839,7 @@ static void handle(int sig, void (*h)(int))
 
 static void handle_resize(void)
 {
+    user_active();
     get_term_size(&g_rows, &g_cols);
     int crows = child_rows();
 
@@ -1214,6 +1299,10 @@ static int tmux_main(int argc, char *argv[])
     long clock_remaining_ms = ms_to_next_minute();
     long label_remaining_ms = LABEL_REFRESH_MS;
     long esc_remaining_ms   = -1;   /* -1 = no ESC pending */
+#if SLOW_OUTPUT
+    clock_update();
+    user_active();                  /* a fresh start or attach: no delay for the prompt */
+#endif
 
     while (!g_quit) {
 
@@ -1413,10 +1502,17 @@ static int tmux_main(int argc, char *argv[])
             timeout_ms = label_remaining_ms;
         if (esc_remaining_ms >= 0 && esc_remaining_ms < timeout_ms)
             timeout_ms = esc_remaining_ms;
+#if SLOW_OUTPUT
+        if (g_batch_on && (long)(g_batch_due - g_now) < timeout_ms)
+            timeout_ms = (long)(g_batch_due - g_now);
+#endif
         if (timeout_ms < 0) timeout_ms = 0;
 
         struct timespec left = { timeout_ms / 1000, (timeout_ms % 1000) * 1000000L };
         long rc = ppoll(g_pf, g_npf, &left, NULL);
+#if SLOW_OUTPUT
+        clock_update();     /* (also after a signal: handle_resize needs it) */
+#endif
         if (rc < 0) { if (rc == -EINTR) continue; die("poll", (int)-rc); }
 
         /* Subtract elapsed time from our countdown timers: what the wait was
@@ -1454,6 +1550,7 @@ static int tmux_main(int argc, char *argv[])
             }
             uint8_t kbuf[64];
             int kn = x11_backend_read_input(kbuf, sizeof kbuf);
+            if (kn > 0) user_active();
             /* Typing ends a text selection's highlight. */
             if (kn > 0 && g_wins[g_cur] && !g_scrollback_mode &&
                 xscr_selection_drop())
@@ -1529,6 +1626,7 @@ static int tmux_main(int argc, char *argv[])
                         if (r <= 0) break;
                         got += r;
                     }
+                    if (got > 0) user_active();
                     if (got > 0 && g_wins[g_cur] && g_wins[g_cur]->alive) {
                         g_wins[g_cur]->pristine = false;
                         pty_write_all(g_wins[g_cur], (const uint8_t *)kbuf, (size_t)got);
@@ -1571,28 +1669,15 @@ static int tmux_main(int argc, char *argv[])
          * has not been shown yet. */
         if (g_pty_drained) {
             g_pty_drained = false;
-            Window *w = g_wins[g_cur];
-            if (w && !g_scrollback_mode) {
-                render_screen(&g_rs, &w->vt.scr);
-                observer_push();
-            }
+            screen_changed();
         }
 
         /* PTY masters */
         for (int i = 0; i < MAX_WINDOWS; i++) {
             Window *w = g_wins[i];
             if (!w || w->pty.master < 0 || !fd_ready(w->pty.master)) continue;
-            if (drain_pty(w) && i == g_cur) {
-                if (!g_scrollback_mode) {
-#ifdef X11_BACKEND
-                    (void)xscr_selection_drop();   /* (the render below repaints) */
-#endif
-                    render_screen(&g_rs, &w->vt.scr);
-                    observer_push();
-                }
-                /* Status bar is NOT redrawn on every PTY update - only on
-                 * window switches, child death, and the minute clock tick. */
-            }
+            if (drain_pty(w) && i == g_cur)
+                screen_changed();
             /*
              * EIO-based death detection: covers the reattach case (children
              * reparented to init, so SIGCHLD never fires for them) and also
@@ -1620,6 +1705,11 @@ static int tmux_main(int argc, char *argv[])
             }
         }
 
+#if SLOW_OUTPUT
+        if (g_batch_on && (long)(g_now - g_batch_due) >= 0)
+            slow_flush();
+#endif
+
 #ifndef X11_BACKEND
         /* stdin */
         if (fd_ready(STDIN_FILENO)) {
@@ -1632,6 +1722,7 @@ static int tmux_main(int argc, char *argv[])
                  * treat exactly like SIGHUP: auto-detach instead of exiting. */
                 auto_detach();   /* never returns */
             }
+            if (n > 0) user_active();
             for (long i = 0; i < n; i++) {
 #if SCROLLBACK_ENABLED
                 if (scrollback_feed(buf[i], i == n - 1)) continue;

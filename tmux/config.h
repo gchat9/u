@@ -47,6 +47,28 @@
 /* Shell to exec in new windows.  NULL → use $SHELL → /bin/bash. */
 #define DEFAULT_SHELL   NULL
 
+/*
+ * Slow output mode, for a slow or metered link to the parent terminal.
+ * When on, what the programs print is not shown as it arrives: the VT
+ * screens are still fed at once (so no byte is ever lost or delayed for
+ * the programs), but the parent terminal is only brought up to date once
+ * BATCH_MS after the first change, in one aggregated update (and a bell
+ * rings once, then, too).  Output never waits while the user is typing:
+ * for INTERACTIVE_MS after the last key (or resize) it is shown as it
+ * comes, as when the mode is off.  Also true for the first INTERACTIVE_MS
+ * of a session, so that the first prompt is not held back.
+ * Build with -DSLOW_OUTPUT=1 or edit here.
+ */
+#ifndef SLOW_OUTPUT
+#define SLOW_OUTPUT     0
+#endif
+#ifndef BATCH_MS
+#define BATCH_MS        1000
+#endif
+#ifndef INTERACTIVE_MS
+#define INTERACTIVE_MS  2000
+#endif
+
 
 /* ================================================================== */
 /* Colour / style primitives                                            */
