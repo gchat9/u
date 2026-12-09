@@ -173,9 +173,9 @@ int crypto_hash_sha256(u8 *out, const u8 *in, unsigned long long len) {
     return crypto_hash_sha256_final(&st, out);
 }
 
-/* ── SHA-512 (for Ed25519) ──────────────────────────────────────────────── */
+/* ── SHA-512 (for Ed25519 and, one-shot, for p384.c) ──────────────────────────────────────────────── */
 
-typedef struct { u64 state[8], count; u8 buf[128]; } sha512_state;
+typedef sodium_lite_sha384_state sha512_state;      /* the one state of SHA-384 and SHA-512 (sodium.h) */
 
 #define ROR64(x, n) (((x) >> (n)) | ((x) << (64 - (n))))
 
@@ -229,6 +229,36 @@ static void sha512_final(sha512_state *st, u8 *out) {
     st64be(st->buf + 120, bits);
     sha512_block(st->state, st->buf);
     FOR(i, 8) st64be(out + 8 * i, st->state[i]);
+}
+
+int crypto_hash_sha512(u8 *out, const u8 *in, unsigned long long len) {
+    sha512_state st;
+    sha512_init(&st);
+    sha512_update(&st, in, len);
+    sha512_final(&st, out);
+    return 0;
+}
+
+/* SHA-384 is SHA-512 from other initial values, cut to 48 bytes (FIPS 180-4).
+ * Not in libsodium: for p384.c (ECDSA over SHA-384) and for the exchange hash
+ * of ecdh-sha2-nistp384, which needs it streaming. */
+void sodium_lite_sha384_init(sodium_lite_sha384_state *st) {
+    static const u64 H[8] = { 0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4 };
+    memcpy(st->state, H, sizeof H);
+    st->count = 0;
+}
+void sodium_lite_sha384_update(sodium_lite_sha384_state *st, const u8 *in, unsigned long long len) { sha512_update(st, in, len); }
+void sodium_lite_sha384_final(sodium_lite_sha384_state *st, u8 *out) {
+    u8 full[64];
+    sha512_final(st, full);
+    memcpy(out, full, 48);
+    sodium_memzero(full, sizeof full);
+}
+void sodium_lite_sha384(u8 *out, const u8 *in, unsigned long long len) {
+    sodium_lite_sha384_state st;
+    sodium_lite_sha384_init(&st);
+    sodium_lite_sha384_update(&st, in, len);
+    sodium_lite_sha384_final(&st, out);
 }
 
 /* ── ChaCha20 ───────────────────────────────────────────────────────────── */

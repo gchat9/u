@@ -6,7 +6,7 @@
  * by putting this directory in the include path (-I) instead of linking
  * -lsodium.  Anything else of libsodium is not here.
  *
- *   hashing         SHA-256 (streaming and one-shot)
+ *   hashing         SHA-256 (streaming and one-shot), SHA-512 (one-shot), SHA-384 (streaming)
  *   encryption      ChaCha20 (the original 64-bit nonce, 64-bit counter form)
  *   authentication  Poly1305
  *   key exchange    X25519 (crypto_scalarmult_curve25519), crypto_box_keypair
@@ -31,6 +31,22 @@ int crypto_hash_sha256(unsigned char *out, const unsigned char *in, unsigned lon
 int crypto_hash_sha256_init(crypto_hash_sha256_state *state);
 int crypto_hash_sha256_update(crypto_hash_sha256_state *state, const unsigned char *in, unsigned long long inlen);
 int crypto_hash_sha256_final(crypto_hash_sha256_state *state, unsigned char *out);
+
+#define crypto_hash_sha512_BYTES 64U
+int crypto_hash_sha512(unsigned char *out, const unsigned char *in, unsigned long long inlen);
+
+/* Not in libsodium: SHA-384, for p384.c and the exchange hash of ecdh-sha2-nistp384.
+ * out has 48 bytes.  The state is that of SHA-512 (init from other values). */
+typedef struct sodium_lite_sha384_state {
+    uint64_t state[8];
+    uint64_t count;                            /* bytes so far */
+    uint8_t  buf[128];
+} sodium_lite_sha384_state;
+#define sodium_lite_sha384_BYTES 48U
+void sodium_lite_sha384(unsigned char *out, const unsigned char *in, unsigned long long inlen);
+void sodium_lite_sha384_init(sodium_lite_sha384_state *state);
+void sodium_lite_sha384_update(sodium_lite_sha384_state *state, const unsigned char *in, unsigned long long inlen);
+void sodium_lite_sha384_final(sodium_lite_sha384_state *state, unsigned char *out);   /* the state is spent */
 
 /* c = m xor ChaCha20 keystream, from block counter ic (n: 8 bytes, k: 32); c may equal m */
 int crypto_stream_chacha20_xor_ic(unsigned char *c, const unsigned char *m, unsigned long long mlen,

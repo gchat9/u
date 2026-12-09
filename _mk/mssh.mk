@@ -14,7 +14,15 @@
 # the client calls, in 650 lines (the client is compiled against its sodium.h
 # unchanged). It is checked against the real libsodium by _lib/sodium_lite/
 # test.py; the client itself cannot be linked with the system library, which
-# needs a C library.
+# needs a C library.  ECDSA P-384, for ecdsa-sha2-nistp384, is p384.c beside
+# it (checked against OpenSSL by p384_test.py).
+#
+# Which algorithms the client has -- the 255-bit ones, the 384-bit ones or both --
+# is mssh/mssh_conf.h, which mssh.c includes (so the -MMD dependencies below
+# make an edit of it rebuild).  What a choice leaves out is not called, and its
+# functions and tables, one section each (-ffunction-sections), are dropped by
+# --gc-sections: p384.o and the rest are linked in all cases, and cost nothing
+# where they are not used.
 
 CC      := gcc
 # Size is the point of this project: -Os, one section per function and datum
@@ -36,7 +44,7 @@ LDFLAGS  = -static -nostdlib -fno-pic -fno-pie -no-pie \
 
 vpath %.c ../mssh ../_lib/sodium_lite
 
-OBJS := $(SRCS:.c=.o) $(EXTRA_OBJS) sodium_lite.o randombytes.o
+OBJS := $(SRCS:.c=.o) $(EXTRA_OBJS) sodium_lite.o p384.o randombytes.o
 
 $(TARGET): $(OBJS)
 	$(CC) $(OBJS) $(LDFLAGS) -o $@

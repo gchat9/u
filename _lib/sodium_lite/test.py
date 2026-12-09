@@ -49,6 +49,29 @@ check("random messages in random pieces (300)", bad == 0, bad)
 m = rb(777); o = out(32); lite.crypto_hash_sha256(o, m, U(len(m)))
 check("one-shot crypto_hash_sha256", o.raw == hashlib.sha256(m).digest())
 
+print("## SHA-512, SHA-384 (one-shot)")
+def one(lib, name, n, m):
+    o = out(n); getattr(lib, name)(o, m, U(len(m))); return o.raw
+bad = [n for n in list(range(0, 300)) + [1000, 4097, 100000]
+       if one(lite, "crypto_hash_sha512", 64, (bytes(range(256)) * 400)[:n]) != hashlib.sha512((bytes(range(256)) * 400)[:n]).digest()]
+check("SHA-512, lengths 0..299 and larger, against hashlib", not bad, bad[:5])
+bad = sum(one(lite, "crypto_hash_sha512", 64, m) != one(ref, "crypto_hash_sha512", 64, m) for m in (rb(rnd.randrange(0, 700)) for _ in range(200)))
+check("SHA-512 equals libsodium's, random messages (200)", bad == 0, bad)
+check("SHA-384 FIPS 180 vector (abc)", one(lite, "sodium_lite_sha384", 48, b"abc").hex() == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")
+bad = [n for n in list(range(0, 300)) + [1000, 4097, 100000]
+       if one(lite, "sodium_lite_sha384", 48, (bytes(range(256)) * 400)[:n]) != hashlib.sha384((bytes(range(256)) * 400)[:n]).digest()]
+check("SHA-384, lengths 0..299 and larger, against hashlib", not bad, bad[:5])
+
+def sha384s(parts):
+    st = out(256); o = out(48)
+    lite.sodium_lite_sha384_init(st)
+    for p in parts: lite.sodium_lite_sha384_update(st, p, U(len(p)))
+    lite.sodium_lite_sha384_final(st, o)
+    return o.raw
+check("SHA-384 streaming, FIPS vector (abc)", sha384s([b"abc"]).hex() == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")
+bad = sum(sha384s(chunks(m)) != hashlib.sha384(m).digest() for m in (rb(rnd.randrange(0, 700)) for _ in range(300)))
+check("SHA-384 streaming, random messages in random pieces (300)", bad == 0, bad)
+
 print("## ChaCha20")
 def chacha(lib, m, n, ic, k, inplace=False):
     buf = B(m); o = buf if inplace else out(len(m))

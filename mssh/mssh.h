@@ -30,9 +30,13 @@ typedef struct {
     int strict_kex;                  /* both sides use "strict KEX" (see do_kex) */
     int send_enc, recv_enc;          /* flags: encryption active per direction */
 
-    uint8_t session_id[crypto_hash_sha256_BYTES];
+    uint8_t session_id[48];          /* the exchange hash of the first key exchange: SHA-384's or SHA-256's, */
+    size_t  session_id_len;          /* 48 or 32 bytes, as that exchange's hash */
     int     have_session_id;
-    uint8_t host_pk[32];             /* the server's host key, once accepted: a re-key must show the same */
+    int     kex_alg;                 /* the key exchange of that: KX_* in mssh.c; a re-key offers only it */
+    uint8_t host_fp[32];             /* SHA-256 of the wire form of the server's host key, once accepted:
+                                      * a re-key must show the same, and offers only its algorithm */
+    int     host_alg;                /* the algorithm of that key: HK_* in mssh.c */
 
     /* Single channel state */
     uint32_t local_chan, remote_chan;
