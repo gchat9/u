@@ -44,6 +44,11 @@
  * long enough for a terminal escape sequence to arrive in one burst. */
 #define ESC_TIMEOUT_MS  20
 
+/* Most output read from one window at a time, before the keys, the other
+ * windows and the screen get their turn.  Smaller: keys are quicker under a
+ * flood; larger: fewer screen updates while the visible window floods. */
+#define DRAIN_BYTES     1024
+
 /* Shell to exec in new windows.  NULL → use $SHELL → /bin/bash. */
 #define DEFAULT_SHELL   NULL
 

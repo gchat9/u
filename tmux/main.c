@@ -739,10 +739,15 @@ static void slow_flush(void)
 static bool drain_pty(Window *w)
 {
     uint8_t buf[4096];
-    long n;
+    long n = 0;
     bool    got_data = false;
 
-    while ((n = read(w->pty.master, buf, sizeof(buf))) > 0) {
+    /* At most DRAIN_BYTES: a program that writes faster than the VT parses
+     * ("yes") would keep this loop, and the whole of tmux, here for good.
+     * The rest is read on the next pass: the pty is still readable. */
+    for (size_t left = DRAIN_BYTES; left; left -= (size_t)n) {
+        n = read(w->pty.master, buf, left < sizeof buf ? left : sizeof buf);
+        if (n <= 0) break;
         vt_feed(&w->vt, buf, (size_t)n);
         got_data = true;
     }
@@ -873,22 +878,28 @@ static bool g_pty_drained;
  * and the tty's input queue small (about 4 KB), so a long text -- a paste --
  * does not go in one write: the program has to read some first.  While
  * waiting for it, its output is read, since it may be blocked writing that
- * to us.  If nothing moves for a second the program is not reading at all
- * and the rest is dropped. */
+ * to us.  If none of the text is taken for a second (by the clock: the
+ * output being read does not count) the program is not reading it: the rest
+ * is dropped, and so is any later input without waiting (w->stuck), until
+ * the program takes some again. */
 static void pty_write_all(Window *w, const uint8_t *b, size_t n)
 {
-    int stalled = 0;
+    unsigned long since = 0;
     while (n) {
         long r = write(w->pty.master, b, n);
-        if (r > 0) { b += r; n -= (size_t)r; stalled = 0; continue; }
+        if (r > 0) { b += r; n -= (size_t)r; since = 0; w->stuck = false; continue; }
         if (r == -EINTR) continue;
         if (r < 0 && r != -EAGAIN) return;              /* the program is gone */
+        if (w->stuck) return;
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        unsigned long now = (unsigned long)ts.tv_sec * 1000UL + (unsigned long)ts.tv_nsec / 1000000UL;
+        if (!since) since = now;
+        else if (now - since >= 1000) { w->stuck = true; return; }
         struct pollfd pf = { .fd = w->pty.master, .events = POLLIN | POLLOUT };
         int ready = (int)poll(&pf, 1, 100);
         if (ready > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR)) && drain_pty(w))
             g_pty_drained = true;
-        if (ready <= 0 && ++stalled >= 10) return;
-        if (ready > 0) stalled = 0;
     }
 }
 
@@ -1409,7 +1420,9 @@ static int tmux_main(int argc, char *argv[])
                 for (int i = 0; i < MAX_WINDOWS; i++) {
                     if (!g_wins[i] || g_wins[i]->pty.child != pid) continue;
                     Window *w = g_wins[i];
-                    drain_pty(w);
+                    /* its last output: a bounded amount (a background job
+                     * may still hold the pty open and write) */
+                    for (int k = 0; k < 16 && drain_pty(w); k++) {}
 #if REMAIN_ON_EXIT
                     window_mark_dead(i);
                     if (i == g_cur) render_screen(&g_rs, &w->vt.scr);
