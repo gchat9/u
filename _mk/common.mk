@@ -34,6 +34,12 @@ CFLAGS := -static -nostdlib -flto -Os -fno-stack-clash-protection \
 ifneq ($(shell $(CC) -dM -E - < /dev/null | egrep __arm__),)
     CFLAGS += -mcpu=cortex-a15 -mthumb
 endif
+# i386: the mmap system call takes an argument in ebp, so it must not be the
+# frame pointer. 4-byte stack alignment (there is no SSE here) keeps gcc from
+# realigning a main(), which would need ebp too.
+ifneq ($(shell $(CC) -dM -E - < /dev/null | egrep __i386__),)
+    CFLAGS += -fomit-frame-pointer -mpreferred-stack-boundary=2
+endif
 
 ifeq ($(RW),1)
 LDSCRIPT     := $(_SYS)/cleanup-re+rw.ld
