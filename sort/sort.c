@@ -226,7 +226,7 @@ static void parse_options(int argc, char **argv, struct options *o, int *first)
     *first = i;
 }
 
-__attribute__((noreturn)) static void main(int argc, char **argv)
+__attribute__((noreturn)) static MAIN_FRAME void main(int argc, char **argv)
 {
     struct options o = {0, 0, 0, 0, 0};
     struct arena arena;

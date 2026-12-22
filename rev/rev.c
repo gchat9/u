@@ -15,7 +15,7 @@ static int read_files(int argc, char **argv, struct arena *a, size_t *used)
     return 0;
 }
 
-__attribute__((noreturn)) static void main(int argc, char **argv)
+__attribute__((noreturn)) static MAIN_FRAME void main(int argc, char **argv)
 {
     struct arena a;
     char *p;

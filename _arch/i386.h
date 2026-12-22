@@ -247,6 +247,11 @@ __attribute__((naked, unused)) static void sig_restorer(void)
     { asm volatile("movl $173, %eax\n\tint $0x80"); }
 #define SIG_RESTORER sig_restorer
 
+/* _start is naked: a main() inlined into it has no stack frame, and its locals
+ * may land on top of argc, argv and the environment.  Mark a main() that needs
+ * the stack with MAIN_FRAME to keep it a function of its own. */
+#define MAIN_FRAME __attribute__((noinline))
+
 #ifdef EXPORT__START
 // prototype for main
 __attribute__((noreturn)) static void main(int argc, char **argv);

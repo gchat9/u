@@ -87,6 +87,11 @@ static inline int map_failed(const void *p)
     #error "Target architecture not supported"
 #endif
 
+/* Empty where _start gives main() a frame anyway: see _arch/x86_64.h. */
+#ifndef MAIN_FRAME
+#define MAIN_FRAME
+#endif
+
 /* memset and memcpy: the compiler calls them for large initialisations and copies,
  * and on some arches it leaves those calls external. The one definition of each
  * is in the TU that holds _start (EXPORT__START), so it is linked once. */

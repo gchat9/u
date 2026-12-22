@@ -381,7 +381,7 @@ static int print_header(const struct options *o, size_t source_width)
                sizeof("1K-blocks     Used Available Use% Mounted on\n") - 1);
 }
 
-__attribute__((noreturn)) static void main(int argc, char **argv)
+__attribute__((noreturn)) static MAIN_FRAME void main(int argc, char **argv)
 {
     struct options o;
     struct arena mounts;

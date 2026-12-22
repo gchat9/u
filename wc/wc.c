@@ -80,7 +80,7 @@ static void warn_cannot_open(const char *path)
     write(2, "'\n", sizeof("'\n") - 1);
 }
 
-__attribute__((noreturn)) static void main(int argc, char **argv)
+__attribute__((noreturn)) static MAIN_FRAME void main(int argc, char **argv)
 {
     int show_l = 0, show_w = 0, show_m = 0, show_c = 0;
     int status = 0;
