@@ -3,6 +3,8 @@
 #define O_DIRECTORY 040000
 #undef  O_NOFOLLOW
 #define O_NOFOLLOW  0100000
+#undef  O_LARGEFILE
+#define O_LARGEFILE 0400000
 
 #define _sa0(n)                 register long r7 asm("r7") = (long)(n);
 #define _sa1(n,a)               \

@@ -3,6 +3,8 @@
 #define O_DIRECTORY 040000
 #undef  O_NOFOLLOW
 #define O_NOFOLLOW  0100000
+#undef  O_LARGEFILE
+#define O_LARGEFILE 0400000
 
 ////////////// macros
 
