@@ -769,7 +769,6 @@ static void obs_pointer_sink(const uint8_t *b, size_t n, void *ctx)
 }
 #endif
 
-#ifndef X11_BACKEND
 /* The time in seconds (the status key is rebuilt when a second has passed). */
 static int64_t now_sec(void)
 {
@@ -777,7 +776,6 @@ static int64_t now_sec(void)
     clock_gettime(CLOCK_REALTIME, &ts);
     return ts.tv_sec;
 }
-#endif
 
 /* What the status bar on an observer's terminal was last built from.  Its
  * labels are read from /proc, so it is built again only when the window
@@ -822,7 +820,7 @@ static void obs_draw(RenderState *rs, Screen *scr, Cell **local,
         pids[i]   = (int)h->win_pids[i];
     }
 #ifdef X11_BACKEND
-    (void)key;
+    key->at = now_sec();          /* (drawn whole each time: only the minute check reads it) */
     render_screen(rs, scr);
     status_draw(our_rows, our_cols, h->cur_win, pids, exists, alive, marked);
 #else
@@ -905,7 +903,9 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
         int infd = obs_input_fd();
         struct pollfd pf[2] = { { .fd = sock, .events = POLLIN },
                                 { .fd = infd, .events = POLLIN } };
-        long pr = poll(pf, 2, esc_rem >= 0 ? (int)esc_rem : -1);
+        /* With no ESC pending, wake at the next minute for the clock (see the
+         * end of the loop; an ESC timeout is short enough not to delay it). */
+        long pr = poll(pf, 2, (int)(esc_rem >= 0 ? esc_rem : ms_to_next_minute()));
         if (pr < 0) {
             if (pr == -EINTR) continue;
             break;
@@ -976,6 +976,8 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
                                 obs_pointer_sink, &sock);
 #endif
 
+        bool fresh = false;            /* a new frame to draw */
+
         /* Incoming frame */
         if (sock_ready) {
             if (read_all(sock, &last_h, sizeof(last_h)) < 0 || last_h.rows == 0) break;
@@ -1022,13 +1024,20 @@ int session_observe_fd(int sock, int ses_rows, int ses_cols)
             }
 
 #ifdef X11_BACKEND
-            (void)xscr_selection_drop();   /* (the frame is drawn next) */
+            (void)xscr_selection_drop();   /* (the frame is drawn below) */
 #endif
-            obs_draw(&rs, &scr, local, &h, our_rows, our_cols, &status_key);
+            fresh = true;
 #ifdef X11_BACKEND
             x11_backend_mouse_select((h.mouse & 3) < 2 ? 2 : (h.mouse & 3));
 #endif
         }
+
+        /* Draw a new frame, or the last one again if the minute has changed
+         * since the status bar was built: the clock does not wait for the live
+         * instance.  (32-bit divides: the i386 and ARM builds have no 64-bit one.) */
+        if (fresh || (last_h.rows > 0 &&
+                      (uint32_t)status_key.at / 60 != (uint32_t)now_sec() / 60))
+            obs_draw(&rs, &scr, local, &last_h, our_rows, our_cols, &status_key);
     }
 
 done:

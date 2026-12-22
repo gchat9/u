@@ -61,18 +61,6 @@ static void on_sighup  (int sig) { (void)sig; g_sighup = 1; }
 /* Timing                                                               */
 /* ================================================================== */
 
-/*
- * Milliseconds until just after the next whole minute.
- * The +100ms fudge ensures we land just past the boundary.
- */
-static long ms_to_next_minute(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    long secs_left = 60L - (long)(ts.tv_sec % 60);
-    return secs_left * 1000L + 100L;
-}
-
 #if SLOW_OUTPUT
 /*
  * Slow output mode (see config.h).  The programs' output is parsed as it

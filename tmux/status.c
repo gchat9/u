@@ -35,6 +35,16 @@ static void proc_name(int pid, char *buf, size_t buflen)
 /* Public API                                                           */
 /* ================================================================== */
 
+/* Milliseconds until just after the next whole minute: the clock changes then.
+ * The +100ms fudge ensures we land just past the boundary. */
+long ms_to_next_minute(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    long into = (long)(ts.tv_sec % 60) * 1000L + ts.tv_nsec / 1000000L;   /* 0..59999 */
+    return 60000L - into + 100L;
+}
+
 void status_layout(StatusEmit emit, void *ctx, int cols, int active,
                    int child_pids[], bool wins_exist[], bool wins_alive[],
                    bool marked[])

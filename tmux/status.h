@@ -19,6 +19,11 @@ extern char *const *tmux_envp;
 
 typedef void (*StatusEmit)(void *ctx, const char *s, int n, Style style);
 
+/* Milliseconds until just after the next whole minute, when the clock shows a
+ * new time.  A loop that shows the clock waits no longer than this, and draws
+ * again when it wakes (see main.c and session.c). */
+long ms_to_next_minute(void);
+
 void status_layout(StatusEmit emit, void *ctx, int cols, int active,
                    int child_pids[], bool wins_exist[], bool wins_alive[],
                    bool marked[]);
